@@ -9,6 +9,7 @@ import {
   saveTacticsProgress,
   recordTacticsAttempt,
   clearRemedialItem,
+  hideTacticsPuzzle,
 } from "../services/repertoireStorage";
 import { analyzeTacticalMotifs } from "../utils/tacticsMotifEngine";
 import { classifyTacticalTier, getMotifDisplayBadge } from "../utils/tacticsTierMatrix";
@@ -20,6 +21,7 @@ import {
   SEED_TACTICS_PUZZLES,
   MOTIF_TO_LICHESS_THEME,
   extractTacticsFromGame,
+  resolveCuratedPackSlug,
   resolveLichessOpeningTag,
   syncMotifTacticsBatch,
   type CuratedPuzzlePack,
@@ -360,6 +362,33 @@ describe("Component #1: 80% Easy / 20% Hard Session Engine & Non-Repetition Ledg
       expect(s1Ids.has(item.puzzle.id)).toBe(false);
     }
   });
+
+  it("excludes permanently hidden puzzles from both Easy and Hard session blocks", async () => {
+    const pool = makeMockPool();
+    const progress = getDefaultTacticsProgress();
+    progress.motifProgress["Fork / Double Attack"].remedialQueue = ["b1-l1-0"];
+    await saveTacticsProgress(progress);
+
+    const updated = await hideTacticsPuzzle("b1-l1-0");
+    expect(updated.hiddenPuzzleIds).toContain("b1-l1-0");
+    expect(updated.motifProgress["Fork / Double Attack"].remedialQueue).not.toContain("b1-l1-0");
+
+    const updated2 = await hideTacticsPuzzle("b2-l4-0");
+    const session = buildTacticsSession({
+      puzzles: pool,
+      motif: "Fork / Double Attack",
+      activeLevel: 1,
+      perspective: "black",
+      puzzleHistory: {},
+      hiddenPuzzleIds: updated2.hiddenPuzzleIds,
+      sessionSize: 20,
+    });
+
+    const ids = session.items.map((x) => x.puzzle.id);
+    expect(ids).not.toContain("b1-l1-0");
+    expect(ids).not.toContain("b2-l4-0");
+    expect(session.items).toHaveLength(20);
+  });
 });
 
 describe("Component #1: Strict Streak Reset, Per-Puzzle Ledger & Zero Fake Synthesis", () => {
@@ -466,9 +495,13 @@ describe("Component #1: Strict Streak Reset, Per-Puzzle Ledger & Zero Fake Synth
     expect(newPuzzles[0].id).toBe("cur-pirc-abc-L2");
   });
 
-  it("resolves canonical opening names and enforces perspective in game extraction", () => {
+  it("resolves canonical opening names, all 4 curated pack slugs, and enforces perspective in game extraction", () => {
     expect(resolveLichessOpeningTag("Pirc Defense: Classical Variation")).toBe("Pirc_Defense_Classical_Variation");
     expect(resolveLichessOpeningTag("King's Indian Defense")).toBe("Kings_Indian_Defense");
+    expect(resolveCuratedPackSlug("Pirc Defense")).toBe("pirc-defense");
+    expect(resolveCuratedPackSlug("King's Indian Attack")).toBe("kings-indian-attack");
+    expect(resolveCuratedPackSlug("King's Indian Defense")).toBe("kings-indian-defense");
+    expect(resolveCuratedPackSlug("London System")).toBe("london-system");
 
     const gameMoves = [
       "e4", "e5", "Nf3", "Nc6", "Bc4", "Nf6", "d4", "exd4", "O-O", "Nxe4",

@@ -574,7 +574,7 @@ export async function syncMotifTacticsBatch(
   const finalMsg =
     totalCollected > 0
       ? `Loaded ${totalCollected} verified ${perspective.toUpperCase()} ${canonicalMotif} puzzles (100% authentic, zero synthetic moves).`
-      : `No curated pack loaded yet for ${systemName || "this opening"} (${canonicalMotif}). Pirc Defense pilot pack is ready!`;
+      : `No curated pack loaded for ${systemName || "this opening"} (${canonicalMotif}). Verified packs are installed for Pirc Defense, King's Indian Attack, King's Indian Defense, and London System.`;
 
   const finalSnapshot = getProgressSnapshot(9, finalMsg, true);
   onProgress?.(finalSnapshot);

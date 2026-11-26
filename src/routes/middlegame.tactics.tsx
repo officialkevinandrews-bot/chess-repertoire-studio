@@ -9,6 +9,7 @@ import {
   ChevronRight,
   ExternalLink,
   Eye,
+  EyeOff,
   Flame,
   Layers,
   Lightbulb,
@@ -58,6 +59,7 @@ import {
   clearAllTacticsPuzzles,
   recordTacticsAttempt,
   clearRemedialItem,
+  hideTacticsPuzzle,
 } from "@/services/repertoireStorage";
 import {
   evaluateGlobalTierProgress,
@@ -123,10 +125,17 @@ const STAGE_BADGES: Record<string, { label: string; tone: string }> = {
   },
 };
 
+const ALL_CURATED_OPENING_SLUGS = [
+  "pirc-defense",
+  "kings-indian-attack",
+  "kings-indian-defense",
+  "london-system",
+] as const;
+
 function Tactics() {
   const { activeVariation, repertoireSystems, activeSystem } = useChessTraining();
 
-  // Default to Pirc Defense pilot when available
+  // Default to active repertoire system or first available opening
   const [selectedSystemId, setSelectedSystemId] = useState<string>(() => {
     if (activeSystem?.id) return activeSystem.id;
     const pirc = repertoireSystems.find((s) => s.id === "pirc-defense");
@@ -176,6 +185,7 @@ function Tactics() {
   const [curatedPackLoadedSlug, setCuratedPackLoadedSlug] = useState<string | null>(null);
 
   const [progress, setProgress] = useState<TacticsGlobalProgress>(getDefaultTacticsProgress());
+  const [isProgressHydrated, setIsProgressHydrated] = useState(false);
   const [allPuzzles, setAllPuzzles] = useState<TacticsPuzzleItem[]>([]);
   const [activePuzzleIndex, setActivePuzzleIndex] = useState(0);
 
@@ -194,35 +204,50 @@ function Tactics() {
       if (cancelled) return;
       setProgress(p);
       setAllPuzzles(saved);
+      setIsProgressHydrated(true);
     })();
     return () => {
       cancelled = true;
     };
   }, []);
 
-  // Automatically load curated Stockfish-19-verified pack when opening system changes
+  // Automatically load curated Stockfish-19-verified pack(s) when opening system changes
   useEffect(() => {
     let cancelled = false;
-    const slug = resolveCuratedPackSlug(selectedSystem?.id || selectedSystem?.name || selectedSystemId);
-    if (!slug) {
+    const slugsToLoad: string[] =
+      selectedSystemId === "all"
+        ? [...ALL_CURATED_OPENING_SLUGS]
+        : (() => {
+            const s = resolveCuratedPackSlug(
+              selectedSystem?.id || selectedSystem?.name || selectedSystemId,
+            );
+            return s ? [s] : [];
+          })();
+
+    if (slugsToLoad.length === 0) {
       setCuratedPackLoadedSlug(null);
       return;
     }
 
     setIsLoadingPack(true);
-    loadCuratedOpeningPack(slug)
-      .then((pack) => {
+    Promise.all(slugsToLoad.map((slug) => loadCuratedOpeningPack(slug)))
+      .then((packs) => {
         if (cancelled) return;
-        if (pack && pack.puzzles.length > 0) {
-          setCuratedPackLoadedSlug(slug);
+        const validPacks = packs.filter(
+          (pack): pack is NonNullable<typeof pack> => Boolean(pack && pack.puzzles.length > 0),
+        );
+        if (validPacks.length > 0) {
+          setCuratedPackLoadedSlug(selectedSystemId === "all" ? "all" : validPacks[0].openingId);
           setAllPuzzles((prev) => {
             const map = new Map<string, TacticsPuzzleItem>();
             for (const item of prev) map.set(item.id, item);
-            for (const item of pack.puzzles) {
-              map.set(item.id, {
-                ...item,
-                primaryMotif: normalizeTacticalMotif(item.primaryMotif),
-              });
+            for (const pack of validPacks) {
+              for (const item of pack.puzzles) {
+                map.set(item.id, {
+                  ...item,
+                  primaryMotif: normalizeTacticalMotif(item.primaryMotif),
+                });
+              }
             }
             return Array.from(map.values());
           });
@@ -278,12 +303,21 @@ function Tactics() {
     setActivePuzzleIndex(0);
     setIsRemedialFilterActive(false);
 
-    // Reload curated pack immediately if one exists for the selected opening
-    const slug = resolveCuratedPackSlug(selectedSystem?.id || selectedSystem?.name || selectedSystemId);
-    if (slug) {
-      const pack = await loadCuratedOpeningPack(slug);
-      if (pack?.puzzles?.length) {
-        setAllPuzzles(pack.puzzles);
+    // Reload curated pack(s) immediately for the selected opening
+    const slugs =
+      selectedSystemId === "all"
+        ? [...ALL_CURATED_OPENING_SLUGS]
+        : (() => {
+            const s = resolveCuratedPackSlug(
+              selectedSystem?.id || selectedSystem?.name || selectedSystemId,
+            );
+            return s ? [s] : [];
+          })();
+    if (slugs.length > 0) {
+      const packs = await Promise.all(slugs.map((s) => loadCuratedOpeningPack(s)));
+      const merged = packs.flatMap((pack) => pack?.puzzles || []);
+      if (merged.length > 0) {
+        setAllPuzzles(merged);
       }
     }
     toast.success("Progress & Database Reset", {
@@ -333,15 +367,26 @@ function Tactics() {
     });
   }, [allPuzzles, perspective, selectedSystem, selectedVariation]);
 
+  const hiddenPuzzleSet = useMemo(
+    () => new Set(progress.hiddenPuzzleIds || []),
+    [progress.hiddenPuzzleIds],
+  );
+
+  // Exclude any puzzle the user explicitly hid
+  const visiblePuzzles = useMemo(() => {
+    if (hiddenPuzzleSet.size === 0) return perspectivePuzzles;
+    return perspectivePuzzles.filter((p) => !hiddenPuzzleSet.has(p.id));
+  }, [perspectivePuzzles, hiddenPuzzleSet]);
+
   // Counts per motif
   const puzzleCountsByMotif = useMemo(() => {
     const counts: Record<TacticalMotif, number> = {} as any;
     for (const m of TACTICAL_MOTIFS) counts[m] = 0;
-    for (const p of perspectivePuzzles) {
+    for (const p of visiblePuzzles) {
       counts[p.primaryMotif] = (counts[p.primaryMotif] || 0) + 1;
     }
     return counts;
-  }, [perspectivePuzzles]);
+  }, [visiblePuzzles]);
 
   // Level counts & solved counts for active motif
   const levelStatsForMotif = useMemo(() => {
@@ -356,7 +401,7 @@ function Tactics() {
       8: { total: 0, solved: 0 },
       9: { total: 0, solved: 0 },
     };
-    for (const p of perspectivePuzzles) {
+    for (const p of visiblePuzzles) {
       if (p.primaryMotif !== selectedMotif) continue;
       const lvl = p.tierLevel;
       if (stats[lvl]) {
@@ -367,7 +412,7 @@ function Tactics() {
       }
     }
     return stats;
-  }, [perspectivePuzzles, selectedMotif, progress.puzzleHistory]);
+  }, [visiblePuzzles, selectedMotif, progress.puzzleHistory]);
 
   const availableMotifPills = useMemo(() => {
     return TACTICAL_MOTIFS.filter((m) => (puzzleCountsByMotif[m] || 0) > 0).map((m) => ({
@@ -392,26 +437,27 @@ function Tactics() {
 
   // All puzzles for active motif & active level (for Free Browse or Remedial Drill)
   const baseMotifPuzzles = useMemo(() => {
-    return perspectivePuzzles
+    return visiblePuzzles
       .filter((p) => p.primaryMotif === selectedMotif && p.tierLevel === selectedLevel)
       .sort((a, b) => a.rating - b.rating);
-  }, [perspectivePuzzles, selectedMotif, selectedLevel]);
+  }, [visiblePuzzles, selectedMotif, selectedLevel]);
 
   const missedPuzzlesInMotif = useMemo(() => {
-    return perspectivePuzzles.filter(
+    return visiblePuzzles.filter(
       (p) => p.primaryMotif === selectedMotif && currentMotifRemedialIds.includes(p.id),
     );
-  }, [perspectivePuzzles, selectedMotif, currentMotifRemedialIds]);
+  }, [visiblePuzzles, selectedMotif, currentMotifRemedialIds]);
 
   // Build / refresh an 80% Easy + 20% Hard (Band Above) session whenever filters/level/size change
   const startFreshSession = useCallback(
-    (overrideHistory?: TacticsGlobalProgress["puzzleHistory"]) => {
+    (overrideHistory?: TacticsGlobalProgress["puzzleHistory"], overrideHiddenIds?: string[]) => {
       const built = buildTacticsSession({
         puzzles: perspectivePuzzles,
         motif: selectedMotif,
         activeLevel: selectedLevel,
         perspective,
         puzzleHistory: overrideHistory ?? progress.puzzleHistory ?? {},
+        hiddenPuzzleIds: overrideHiddenIds ?? progress.hiddenPuzzleIds ?? [],
         sessionSize,
         easyRatio: 0.8,
       });
@@ -420,17 +466,34 @@ function Tactics() {
       setSessionResults({});
       setSessionComplete(false);
     },
-    [perspectivePuzzles, selectedMotif, selectedLevel, perspective, progress.puzzleHistory, sessionSize],
+    [
+      perspectivePuzzles,
+      selectedMotif,
+      selectedLevel,
+      perspective,
+      progress.puzzleHistory,
+      progress.hiddenPuzzleIds,
+      sessionSize,
+    ],
   );
 
   // Automatically initialize a fresh 80/20 session whenever motif, level, opening, or puzzle pool loads
   useEffect(() => {
-    if (trainingMode === "session" && !isRemedialFilterActive) {
+    if (isProgressHydrated && trainingMode === "session" && !isRemedialFilterActive) {
       startFreshSession();
     }
-    // Intentionally excludes progress.puzzleHistory so solving Puzzle 1 doesn't reshuffle the active session mid-flight!
+    // Intentionally excludes progress.puzzleHistory & progress.hiddenPuzzleIds so solving/hiding mid-session doesn't wipe progress!
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [perspectivePuzzles, selectedMotif, selectedLevel, perspective, sessionSize, trainingMode, isRemedialFilterActive]);
+  }, [
+    isProgressHydrated,
+    perspectivePuzzles,
+    selectedMotif,
+    selectedLevel,
+    perspective,
+    sessionSize,
+    trainingMode,
+    isRemedialFilterActive,
+  ]);
 
   // Determine the currently active puzzle item + session phase
   const currentSessionItem =
@@ -459,14 +522,14 @@ function Tactics() {
   // Sibling stages (L1/L2/L3 or L4/L5/L6) for comparing the exact same base tactic across simplification levels!
   const siblingStages = useMemo(() => {
     if (!currentPuzzle?.basePuzzleId) return [];
-    return perspectivePuzzles
+    return visiblePuzzles
       .filter((p) => p.basePuzzleId === currentPuzzle.basePuzzleId)
       .sort((a, b) => a.tierLevel - b.tierLevel);
-  }, [perspectivePuzzles, currentPuzzle]);
+  }, [visiblePuzzles, currentPuzzle]);
 
   const tierSummary: GlobalTierProgressSummary = useMemo(() => {
-    return evaluateGlobalTierProgress(progress, perspectivePuzzles);
-  }, [progress, perspectivePuzzles]);
+    return evaluateGlobalTierProgress(progress, visiblePuzzles);
+  }, [progress, visiblePuzzles]);
 
   // Board execution state
   const chessRef = useRef(new Chess());
@@ -561,6 +624,57 @@ function Tactics() {
       setActivePuzzleIndex((prev) => Math.max(0, prev - 1));
     }
   }, [trainingMode, isRemedialFilterActive]);
+
+  const handleHideCurrentPuzzle = useCallback(async () => {
+    if (!currentPuzzle) return;
+    if (autoAdvanceTimerRef.current) {
+      clearTimeout(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
+    setIsPlayingSolution(false);
+
+    const hiddenId = currentPuzzle.id;
+    const updated = await hideTacticsPuzzle(hiddenId);
+    setProgress(updated);
+
+    if (trainingMode === "session" && !isRemedialFilterActive && activeSession) {
+      const removedIdx = activeSession.items.findIndex((it) => it.puzzle.id === hiddenId);
+      const remainingItems = activeSession.items
+        .filter((it) => it.puzzle.id !== hiddenId)
+        .map((it, idx, arr) => ({
+          ...it,
+          indexInSession: idx,
+          totalInSession: arr.length,
+        }));
+
+      setActiveSession({
+        ...activeSession,
+        items: remainingItems,
+        easyCount: remainingItems.filter((it) => it.phase === "easy").length,
+        hardCount: remainingItems.filter((it) => it.phase === "hard").length,
+      });
+
+      if (removedIdx >= 0) {
+        setSessionResults((prev) => {
+          const next: Record<number, "solved" | "failed"> = {};
+          for (const [k, v] of Object.entries(prev)) {
+            const idx = Number(k);
+            if (idx < removedIdx) next[idx] = v;
+            else if (idx > removedIdx) next[idx - 1] = v;
+          }
+          return next;
+        });
+      }
+
+      if (remainingItems.length === 0 || sessionIdx >= remainingItems.length) {
+        setSessionComplete(true);
+      }
+    }
+
+    toast.info("Puzzle Hidden Permanently", {
+      description: "Removed from your training pool so it will never appear again.",
+    });
+  }, [currentPuzzle, trainingMode, isRemedialFilterActive, activeSession, sessionIdx]);
 
   const handleShowSolution = useCallback(() => {
     if (!currentPuzzle || isPlayingSolution) return;
@@ -990,7 +1104,7 @@ function Tactics() {
             </span>
           )}
           <span className="rounded-full bg-primary/10 text-primary px-2.5 py-0.5 font-bold">
-            {isLoadingPack ? "Loading pack..." : `${perspectivePuzzles.length} Verified Puzzles`}
+            {isLoadingPack ? "Loading pack..." : `${visiblePuzzles.length} Verified Puzzles`}
           </span>
           <span className="rounded-full bg-secondary px-2.5 py-0.5 text-foreground font-semibold">
             {totalSolvedAcrossAll} Mastered
@@ -1421,7 +1535,7 @@ function Tactics() {
                       )}
                     </div>
 
-                    {/* Pilot Stage Inspector: jump between L1 / L2 / L3 of the exact same puzzle */}
+                    {/* Progressive Stage Inspector: jump between L1 / L2 / L3 of the exact same puzzle */}
                     {siblingStages.length > 1 && (trainingMode === "browse" || status === "completed") && (
                       <div className="flex items-center gap-1">
                         <Layers className="h-3 w-3 text-primary" />
@@ -1433,7 +1547,7 @@ function Tactics() {
                             onClick={() => {
                               setTrainingMode("browse");
                               setSelectedLevel(sib.tierLevel);
-                              const list = perspectivePuzzles
+                              const list = visiblePuzzles
                                 .filter((p) => p.primaryMotif === selectedMotif && p.tierLevel === sib.tierLevel)
                                 .sort((a, b) => a.rating - b.rating);
                               const idx = list.findIndex((p) => p.id === sib.id);
@@ -1474,6 +1588,15 @@ function Tactics() {
                       title="Show tactical hint"
                     >
                       <Lightbulb className="h-3.5 w-3.5 mr-1" /> {showHint ? "Hide Hint" : "Hint"}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={handleHideCurrentPuzzle}
+                      title="Permanently hide this puzzle from future sessions"
+                      className="text-muted-foreground hover:text-destructive hover:border-destructive/50"
+                    >
+                      <EyeOff className="h-3.5 w-3.5 mr-1" /> Hide
                     </Button>
                     <Button variant="default" size="sm" onClick={handleNextPuzzle} title="Next tactic">
                       Next <ChevronRight className="h-3.5 w-3.5 ml-1" />
@@ -1539,6 +1662,15 @@ function Tactics() {
                             <Eye className="h-3.5 w-3.5 mr-1" />
                             {isPlayingSolution ? "Playing..." : "Show Solution"}
                           </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={handleHideCurrentPuzzle}
+                            className="text-xs text-muted-foreground hover:text-destructive hover:border-destructive/50"
+                            title="Permanently hide this puzzle"
+                          >
+                            <EyeOff className="h-3.5 w-3.5 mr-1" /> Hide Puzzle
+                          </Button>
                           <Button variant="default" size="sm" onClick={handleNextPuzzle} className="text-xs ml-auto">
                             Next Tactic <ChevronRight className="h-3.5 w-3.5 ml-1" />
                           </Button>
@@ -1580,7 +1712,7 @@ function Tactics() {
                   <p className="text-xs text-muted-foreground leading-relaxed">
                     {levelStatsForMotif[selectedLevel].total > 0
                       ? `You've solved all ${levelStatsForMotif[selectedLevel].total} puzzles at Level ${selectedLevel}. Move up to Level ${Math.min(9, selectedLevel + 1)} or switch to Free Browse to review them.`
-                      : `Fake random puzzle generation has been removed. Select Pirc Defense (our active verified pilot) or upload games in PGN Studio to add authentic puzzles.`}
+                      : `Fake random puzzle generation has been removed. Select one of your verified opening packs (Pirc Defense, King's Indian Attack, King's Indian Defense, or London System) or upload games in PGN Studio to add authentic puzzles.`}
                   </p>
                 </div>
 

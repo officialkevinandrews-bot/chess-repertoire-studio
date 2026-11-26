@@ -241,9 +241,10 @@ function computeCoreAndBystanders(fen, protectedUciMoves) {
 }
 
 /**
- * Checks whether a FEN + expectedUci passes Stockfish 19 MultiPV=2 uniqueness & winning verification.
+ * Checks whether a FEN + expectedUci passes strict Stockfish 19 MultiPV=2 uniqueness,
+ * decisive winning margin, AND anti-"already-winning cleanup" verification.
  */
-async function passesStockfishCheck(testFen, expectedUci, depth = 9) {
+async function passesStockfishCheck(testFen, expectedUci, depth = 10, requireTurningPoint = true) {
   const replay = replayAndValidate(testFen, expectedUci);
   if (!replay) return null;
 
@@ -251,12 +252,16 @@ async function passesStockfishCheck(testFen, expectedUci, depth = 9) {
   const ev0 = await evalMultiPv2(testFen, depth);
   if (!ev0.line1 || ev0.line1.move !== expectedUci[0]) return null;
   if (ev0.line1.scoreType === "mate") return null; // Never allow checkmates in Tactics Suite
-  if (ev0.line1.scoreVal < 170) return null; // Must be clearly winning for solver
+  if (ev0.line1.scoreVal < 220) return null; // Must win decisive material/advantage (>= +2.2 pawns)
 
   if (ev0.line2) {
     if (ev0.line2.scoreType === "mate" && ev0.line2.scoreVal > 0) return null; // Alternate forced mate!
     const score2Cp = ev0.line2.scoreType === "mate" ? -10000 : ev0.line2.scoreVal;
-    if (ev0.line1.scoreVal - score2Cp < 140) return null; // Not unique (cook introduced)
+    // Strict uniqueness: #1 must beat #2 by at least 2.0 full pawns
+    if (ev0.line1.scoreVal - score2Cp < 200) return null;
+    // Anti-questionable gate: if the 2nd-best move is ALREADY crushing (+2.0 or more),
+    // the player doesn't actually need this tactic (e.g. already up a queen on move 3)!
+    if (requireTurningPoint && score2Cp > 190) return null;
   }
 
   // If multi-move (Level 2 setup), also verify ply 2 after opponent's reply
@@ -269,10 +274,10 @@ async function passesStockfishCheck(testFen, expectedUci, depth = 9) {
     const ev2 = await evalMultiPv2(c2.fen(), depth);
     if (!ev2.line1 || ev2.line1.move !== expectedUci[2]) return null;
     if (ev2.line1.scoreType === "mate") return null;
-    if (ev2.line1.scoreVal < 170) return null;
+    if (ev2.line1.scoreVal < 220) return null;
     if (ev2.line2) {
       const s2 = ev2.line2.scoreType === "mate" ? (ev2.line2.scoreVal > 0 ? 10000 : -10000) : ev2.line2.scoreVal;
-      if (ev2.line1.scoreVal - s2 < 120) return null;
+      if (ev2.line1.scoreVal - s2 < 170) return null;
     }
   }
 
@@ -282,7 +287,7 @@ async function passesStockfishCheck(testFen, expectedUci, depth = 9) {
 /**
  * Safely prunes up to `maxPruneFraction` of bystander pieces using fast batch-then-chunk Stockfish verification.
  */
-async function safePruneBoard(baseFen, solutionUci, protectedUci, maxPruneFraction = 1.0, depth = 9) {
+async function safePruneBoard(baseFen, solutionUci, protectedUci, maxPruneFraction = 1.0, depth = 10, requireTurningPoint = true) {
   const candidates = computeCoreAndBystanders(baseFen, protectedUci);
   if (candidates.length === 0) {
     const replay = replayAndValidate(baseFen, solutionUci);
@@ -296,7 +301,7 @@ async function safePruneBoard(baseFen, solutionUci, protectedUci, maxPruneFracti
   if (pool.length > 0) {
     const allSet = new Set(pool);
     const fullPrunedFen = buildPrunedFen(baseFen, allSet);
-    const fullCheck = await passesStockfishCheck(fullPrunedFen, solutionUci, depth);
+    const fullCheck = await passesStockfishCheck(fullPrunedFen, solutionUci, depth, requireTurningPoint);
     if (fullCheck) {
       return { fen: fullPrunedFen, prunedCount: pool.length, ...fullCheck };
     }
@@ -309,15 +314,14 @@ async function safePruneBoard(baseFen, solutionUci, protectedUci, maxPruneFracti
     const slice = pool.slice(i, i + CHUNK);
     const trial = new Set([...removed, ...slice]);
     const trialFen = buildPrunedFen(baseFen, trial);
-    const ok = await passesStockfishCheck(trialFen, solutionUci, depth);
+    const ok = await passesStockfishCheck(trialFen, solutionUci, depth, requireTurningPoint);
     if (ok) {
       for (const sq of slice) removed.add(sq);
     } else if (slice.length > 1) {
-      // Bisect individual pieces in this chunk
       for (const sq of slice) {
         const single = new Set([...removed, sq]);
         const sFen = buildPrunedFen(baseFen, single);
-        const sOk = await passesStockfishCheck(sFen, solutionUci, depth);
+        const sOk = await passesStockfishCheck(sFen, solutionUci, depth, requireTurningPoint);
         if (sOk) removed.add(sq);
       }
     }
@@ -437,74 +441,61 @@ async function processBasePuzzle(item) {
   const lastIdx = solUci.length - 1;
   const isolatePenultimate = shouldIsolateOnPenultimateMove(fens, solSan, solUci);
 
-  let s1Fen, s1Uci, s1Protected;
-  let s2Fen, s2Uci, s2Protected;
+  // Verify full game start position is a genuine turning point AND ply 0 + ply 2 are strictly unique
+  const fullStartCheck = await passesStockfishCheck(startFen, solUci.slice(0, 3), 10, true);
+  if (!fullStartCheck) return null;
+
+  // Smartly pick the Stage 1 (1-move isolated strike) turning point!
+  // Prefer penultimate if it delivered the motif; otherwise test final -> penultimate -> start
+  // requiring that missing the move actually throws away the win (score2 <= 190 cp).
+  const candidateOrder =
+    solUci.length >= 5
+      ? isolatePenultimate
+        ? [lastIdx - 2, lastIdx, 0]
+        : [lastIdx, lastIdx - 2, 0]
+      : isolatePenultimate
+        ? [0, 2]
+        : [2, 0];
+
+  let chosenIdx = -1;
+  for (const idx of candidateOrder) {
+    if (idx < 0 || idx >= solUci.length) continue;
+    const chk = await passesStockfishCheck(fens[idx], [solUci[idx]], 10, true);
+    if (chk) {
+      chosenIdx = idx;
+      break;
+    }
+  }
+  if (chosenIdx < 0) return null;
+
+  const s1Fen = fens[chosenIdx];
+  const s1Uci = [solUci[chosenIdx]];
+  const s1Protected = solUci.slice(chosenIdx); // Lock targets attacked by the motif strike!
+
+  // Stage 2 starts 1 full move (2 plies) earlier than Stage 1 when possible, setting up the tactic
+  const setupStart = Math.max(0, chosenIdx - 2);
+  const s2EndExclusive =
+    chosenIdx === 0
+      ? Math.min(solUci.length, 3)
+      : Math.min(solUci.length, chosenIdx + 1);
+  const s2Fen = fens[setupStart];
+  const s2Uci = solUci.slice(setupStart, s2EndExclusive);
+  const s2Protected = solUci.slice(setupStart);
+
+  // If Stage 2 starts mid-combination, verify its starting position is also a clean unique turning point
+  if (setupStart > 0) {
+    const s2BaseCheck = await passesStockfishCheck(s2Fen, s2Uci, 10, true);
+    if (!s2BaseCheck) return null;
+  }
+
   const s3Fen = startFen;
   const s3Uci = solUci;
 
-  if (solUci.length >= 5) {
-    if (isolatePenultimate) {
-      // Motif happens on B2 (lastIdx - 2), B3 harvests the won piece
-      const mIdx = lastIdx - 2;
-      s1Fen = fens[mIdx];
-      s1Uci = [solUci[mIdx]];
-      s1Protected = solUci.slice(mIdx); // Keep forked targets locked!
-
-      const setupStart = Math.max(0, mIdx - 2);
-      s2Fen = fens[setupStart];
-      s2Uci = solUci.slice(setupStart, mIdx + 1); // 2 moves setting up & executing the motif
-      s2Protected = solUci.slice(setupStart);
-    } else {
-      // Motif happens on final move B3 (lastIdx)
-      s1Fen = fens[lastIdx];
-      s1Uci = [solUci[lastIdx]];
-      s1Protected = [solUci[lastIdx]];
-
-      s2Fen = fens[lastIdx - 2];
-      s2Uci = solUci.slice(lastIdx - 2);
-      s2Protected = solUci.slice(lastIdx - 2);
-    }
-  } else {
-    // 2-move (3-ply) supplement puzzle
-    if (isolatePenultimate) {
-      s1Fen = fens[0];
-      s1Uci = [solUci[0]];
-      s1Protected = solUci;
-
-      s2Fen = fens[0];
-      s2Uci = solUci;
-      s2Protected = solUci;
-    } else {
-      s1Fen = fens[2];
-      s1Uci = [solUci[2]];
-      s1Protected = [solUci[2]];
-
-      s2Fen = fens[0];
-      s2Uci = solUci;
-      s2Protected = solUci;
-    }
-  }
-
-  // First verify Stage 1 baseline is uniquely winning at Stockfish depth 9
-  const s1Baseline = await passesStockfishCheck(s1Fen, s1Uci, 9);
-  if (!s1Baseline) {
-    // Fallback: if isolating on penultimate failed strict gap, try final ply
-    if (isolatePenultimate) {
-      s1Fen = fens[lastIdx];
-      s1Uci = [solUci[lastIdx]];
-      s1Protected = [solUci[lastIdx]];
-      const altCheck = await passesStockfishCheck(s1Fen, s1Uci, 9);
-      if (!altCheck) return null;
-    } else {
-      return null;
-    }
-  }
-
   // Prune Stage 1 (maximal safe simplification) and Stage 2 (moderate ~45% simplification)
-  const pruned1 = await safePruneBoard(s1Fen, s1Uci, s1Protected, 1.0, 9);
+  const pruned1 = await safePruneBoard(s1Fen, s1Uci, s1Protected, 1.0, 10, true);
   if (!pruned1) return null;
 
-  const pruned2 = await safePruneBoard(s2Fen, s2Uci, s2Protected, 0.45, 9);
+  const pruned2 = await safePruneBoard(s2Fen, s2Uci, s2Protected, 0.45, 10, true);
   if (!pruned2) return null;
 
   const fullReplay = replayAndValidate(s3Fen, s3Uci);

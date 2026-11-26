@@ -71,6 +71,7 @@ export interface BuildSessionOptions {
   activeLevel: TacticalTierLevel;
   perspective: "white" | "black";
   puzzleHistory: Record<string, PuzzleAttemptRecord>;
+  hiddenPuzzleIds?: string[];
   sessionSize?: number; // Default 20 (16 easy + 4 hard)
   easyRatio?: number;   // Default 0.8 (80% easy, 20% hard)
 }
@@ -82,16 +83,22 @@ export function buildTacticsSession(options: BuildSessionOptions): BuiltTacticsS
     activeLevel,
     perspective,
     puzzleHistory,
+    hiddenPuzzleIds = [],
     sessionSize = 20,
     easyRatio = 0.8,
   } = options;
 
   const activeBand = getBandForLevel(activeLevel);
   const { levels: hardLevels, label: hardBandLabel } = getHardStretchLevels(activeLevel);
+  const hiddenSet = new Set(hiddenPuzzleIds);
 
-  // Scope strictly to motif, perspective, and non-checkmates
+  // Scope strictly to motif, perspective, non-checkmates, and non-hidden puzzles
   const scoped = puzzles.filter(
-    (p) => p.primaryMotif === motif && p.initialTurn === perspective && !p.isCheckmate,
+    (p) =>
+      p.primaryMotif === motif &&
+      p.initialTurn === perspective &&
+      !p.isCheckmate &&
+      !hiddenSet.has(p.id),
   );
 
   const isSolved = (p: TacticsPuzzleItem) => puzzleHistory[p.id]?.lastResult === "solved";

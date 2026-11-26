@@ -185,6 +185,7 @@ export interface TacticsGlobalProgress {
   isCalibrated: boolean;
   motifProgress: Record<TacticalMotif, MotifUserProgress>;
   puzzleHistory: Record<string, PuzzleAttemptRecord>;
+  hiddenPuzzleIds?: string[];
   lastSyncTimestamp: string;
 }
 
@@ -358,6 +359,7 @@ export function getDefaultTacticsProgress(): TacticsGlobalProgress {
     isCalibrated: false,
     motifProgress,
     puzzleHistory: {},
+    hiddenPuzzleIds: [],
     lastSyncTimestamp: new Date(0).toISOString(),
   };
 }
@@ -486,6 +488,7 @@ function sanitizeTacticsProgress(raw: any): TacticsGlobalProgress {
     isCalibrated,
     motifProgress: mergedMotifs,
     puzzleHistory: sanitizedHistory,
+    hiddenPuzzleIds: Array.isArray(raw.hiddenPuzzleIds) ? raw.hiddenPuzzleIds : [],
     lastSyncTimestamp: raw.lastSyncTimestamp || new Date(0).toISOString(),
   };
 }
@@ -592,6 +595,23 @@ export async function clearRemedialItem(
     lastAttemptedAt: new Date().toISOString(),
   };
 
+  await saveTacticsProgress(progress);
+  return progress;
+}
+
+/**
+ * Permanently hides a puzzle the user marked as questionable or unwanted so it never appears again.
+ */
+export async function hideTacticsPuzzle(puzzleId: string): Promise<TacticsGlobalProgress> {
+  const progress = await getTacticsProgress();
+  const hidden = new Set(progress.hiddenPuzzleIds || []);
+  hidden.add(puzzleId);
+  progress.hiddenPuzzleIds = Array.from(hidden);
+  for (const m of TACTICAL_MOTIFS) {
+    progress.motifProgress[m].remedialQueue = progress.motifProgress[m].remedialQueue.filter(
+      (id) => id !== puzzleId,
+    );
+  }
   await saveTacticsProgress(progress);
   return progress;
 }
