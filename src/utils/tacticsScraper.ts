@@ -5,10 +5,10 @@ import {
   type TacticalTierLevel,
   type SavedVariation,
   getStoredLichessToken,
+  normalizeTacticalMotif,
 } from "../services/repertoireStorage";
 import { analyzeTacticalMotifs } from "./tacticsMotifEngine";
 import { classifyTacticalTier } from "./tacticsTierMatrix";
-import { PREPOPULATED_PIRC_TACTICS } from "./prepopulatedTactics";
 
 /**
  * Resolves a repertoire variation name to a standard Lichess opening angle tag.
@@ -19,63 +19,116 @@ export function resolveLichessOpeningTag(name?: string): string {
   let clean = name
     .replace(/['`’]/g, "")
     .replace(/:\s*/g, "_")
-    .replace(/[\s\/]+/g, "_")
-    .replace(/[^a-zA-Z0-9_\-]/g, "");
+    .replace(/[\s/]+/g, "_")
+    .replace(/[^a-zA-Z0-9_-]/g, "");
   clean = clean.replace(/^_+|_+$/g, "").replace(/_+/g, "_");
   return clean;
 }
 
 /**
- * Mapping of canonical 16 tactical motifs to Lichess API theme angles.
+ * Mapping of the 9 consolidated core tactical motifs to Lichess API theme angles.
  */
 export const MOTIF_TO_LICHESS_THEME: Record<TacticalMotif, string> = {
-  "Pin": "pin",
   "Fork / Double Attack": "fork",
-  "Skewer": "skewer",
+  "Pin": "pin",
+  "Skewer & X-Ray": "skewer",
   "Discovered Attack": "discoveredAttack",
-  "Deflection": "deflection",
-  "Decoy / Attraction": "attraction",
-  "Clearance Sacrifice": "clearance",
-  "Interference": "interference",
-  "Overloaded Piece": "overload",
-  "X-Ray Attack": "xRayAttack",
+  "Deflection & Decoy": "deflection",
+  "Removal of the Defender": "capturingDefender",
+  "Intermezzo (In-Between Move)": "intermezzo",
   "Trapped Piece": "trappedPiece",
   "Advanced Pawn / Breakthrough": "advancedPawn",
-  "Intermezzo (Zwischenzug / In-Between Move)": "intermezzo",
-  "Windmill": "windmill",
-  "Desperado": "desperado",
-  "Removal of the Defender": "capturingDefender",
 };
 
+/**
+ * All Lichess theme tags mapped cleanly to the 9 consolidated core motifs.
+ */
 export const LICHESS_THEME_TO_MOTIF: Record<string, TacticalMotif> = {
   fork: "Fork / Double Attack",
+  doubleCheck: "Fork / Double Attack",
   pin: "Pin",
-  skewer: "Skewer",
+  skewer: "Skewer & X-Ray",
+  xRayAttack: "Skewer & X-Ray",
   discoveredAttack: "Discovered Attack",
-  deflection: "Deflection",
-  attraction: "Decoy / Attraction",
-  clearance: "Clearance Sacrifice",
-  interference: "Interference",
-  overload: "Overloaded Piece",
-  xRayAttack: "X-Ray Attack",
+  discoveredCheck: "Discovered Attack",
+  windmill: "Discovered Attack",
+  deflection: "Deflection & Decoy",
+  attraction: "Deflection & Decoy",
+  overload: "Deflection & Decoy",
+  capturingDefender: "Removal of the Defender",
+  clearance: "Removal of the Defender",
+  interference: "Removal of the Defender",
+  intermezzo: "Intermezzo (In-Between Move)",
+  desperado: "Intermezzo (In-Between Move)",
   trappedPiece: "Trapped Piece",
   advancedPawn: "Advanced Pawn / Breakthrough",
-  intermezzo: "Intermezzo (Zwischenzug / In-Between Move)",
-  capturingDefender: "Removal of the Defender",
-  windmill: "Windmill",
-  desperado: "Desperado",
+  promotion: "Advanced Pawn / Breakthrough",
 };
+
+/**
+ * Maps an opening system name/id to its curated static puzzle pack filename in public/puzzles/.
+ */
+export function resolveCuratedPackSlug(systemNameOrId?: string): string | null {
+  const s = (systemNameOrId || "").toLowerCase();
+  if (s.includes("pirc")) return "pirc-defense";
+  if (s.includes("attack") || s.includes("kia")) return "kings-indian-attack";
+  if (s.includes("king") && s.includes("defense")) return "kings-indian-defense";
+  if (s.includes("london")) return "london-system";
+  return null;
+}
+
+export interface CuratedPuzzlePack {
+  version: number;
+  openingId: string;
+  openingName: string;
+  perspective: "white" | "black";
+  generatedAt: string;
+  source: string;
+  totalPuzzles: number;
+  motifCounts: Record<string, number>;
+  puzzles: TacticsPuzzleItem[];
+}
+
+const curatedPackCache = new Map<string, CuratedPuzzlePack | null>();
+
+/**
+ * Loads a curated, Stockfish-19-verified progressive puzzle pack from /puzzles/{slug}.json.
+ * Returns null cleanly if no curated pack exists for that opening yet.
+ */
+export async function loadCuratedOpeningPack(slug: string): Promise<CuratedPuzzlePack | null> {
+  if (curatedPackCache.has(slug)) {
+    return curatedPackCache.get(slug) ?? null;
+  }
+
+  try {
+    // In browser / Vite dev / Cloudflare production, fetch static JSON from public/puzzles/
+    if (typeof fetch === "function" && typeof window !== "undefined") {
+      const res = await fetch(`/puzzles/${slug}.json`, { cache: "no-cache" });
+      if (!res.ok) {
+        curatedPackCache.set(slug, null);
+        return null;
+      }
+      const pack = (await res.json()) as CuratedPuzzlePack;
+      if (pack && Array.isArray(pack.puzzles)) {
+        curatedPackCache.set(slug, pack);
+        return pack;
+      }
+    }
+  } catch {
+    // Pack unavailable
+  }
+
+  return null;
+}
+
+export function clearCuratedPackCache(): void {
+  curatedPackCache.clear();
+}
 
 /**
  * Fetches verified tactical puzzles from Lichess's curated master database
  * for a specific motif and specific player perspective (White vs Black).
- *
- * STRICT RULES:
- * - When targetColor === "black", puzzles are strictly from Black's perspective
- *   (Black to move, Black winning material).
- * - When targetColor === "white", puzzles are strictly from White's perspective.
- * - Forced checkmates are strictly filtered out (isolated for Checkmate Suite).
- * - All UCI solution moves are verified through chess.js and converted to SAN and LAN.
+ * Never synthesizes fake moves.
  */
 export async function fetchLichessThematicPuzzles(
   motif: TacticalMotif,
@@ -84,11 +137,11 @@ export async function fetchLichessThematicPuzzles(
   openingVariationId?: string,
   openingName?: string,
 ): Promise<TacticsPuzzleItem[]> {
-  const theme = MOTIF_TO_LICHESS_THEME[motif] || "fork";
+  const canonicalMotif = normalizeTacticalMotif(motif);
+  const theme = MOTIF_TO_LICHESS_THEME[canonicalMotif] || "fork";
   const token = getStoredLichessToken();
   const results: TacticsPuzzleItem[] = [];
 
-  // 1. First attempt fast batch query for rich diversity
   try {
     const batchRes = await fetch(`https://lichess.org/api/puzzle/batch/${theme}`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -101,7 +154,6 @@ export async function fetchLichessThematicPuzzles(
       for (const item of items) {
         if (results.length >= count) break;
         try {
-          // Replay PGN using native chess.js parser
           const fullGame = new Chess();
           fullGame.loadPgn(item.game.pgn);
           const history = fullGame.history();
@@ -113,16 +165,11 @@ export async function fetchLichessThematicPuzzles(
 
           const fen = posChess.fen();
           const turn = fen.includes(" w ") ? "white" : "black";
-
-          // Strictly enforce perspective (Black vs White)
           if (targetColor && turn !== targetColor) continue;
-
-          // Reject checkmate themes
           if ((item.puzzle.themes || []).some((t: string) => t.toLowerCase().includes("mate"))) {
             continue;
           }
 
-          // Validate solution line
           const solChess = new Chess(fen);
           const sanMoves: string[] = [];
           const lanMoves: string[] = [];
@@ -132,12 +179,7 @@ export async function fetchLichessThematicPuzzles(
             const from = uci.slice(0, 2);
             const to = uci.slice(2, 4);
             const promotion = uci.length > 4 ? uci[4] : undefined;
-            let m;
-            try {
-              m = solChess.move({ from, to, promotion });
-            } catch {
-              break;
-            }
+            const m = solChess.move({ from, to, promotion });
             if (!m) break;
             sanMoves.push(m.san);
             lanMoves.push(`${from}${to}`);
@@ -151,27 +193,28 @@ export async function fetchLichessThematicPuzzles(
 
           const rating = item.puzzle.rating || 1500;
           const { tierLevel, tierName } = classifyTacticalTier(rating, sanMoves.length);
-
           const whitePlayer = item.game?.players?.[0]?.name || "White";
           const blackPlayer = item.game?.players?.[1]?.name || "Black";
 
           results.push({
             id: `lichess-${item.puzzle.id}`,
+            basePuzzleId: item.puzzle.id,
+            scaffoldStage: "full_game",
             fen,
             initialTurn: turn,
             solutionPv: sanMoves,
             solutionLanPv: lanMoves,
-            primaryMotif: motif,
+            primaryMotif: canonicalMotif,
             secondaryMotifs: [],
             tierLevel,
             tierName,
             rating,
-            moveLength: sanMoves.length,
+            moveLength: Math.ceil(sanMoves.length / 2),
             sourceGameId: item.game?.id || item.puzzle.id,
             players: `${whitePlayer} vs ${blackPlayer}`,
             openingVariationId,
             openingName,
-            explanation: `Verified ${turn.toUpperCase()} ${motif} strike from ${whitePlayer} vs ${blackPlayer} (Rating ${rating}). Play the winning combination.`,
+            explanation: `Verified ${turn.toUpperCase()} ${canonicalMotif} strike from ${whitePlayer} vs ${blackPlayer} (Rating ${rating}).`,
             isCheckmate: false,
           });
         } catch {
@@ -180,76 +223,7 @@ export async function fetchLichessThematicPuzzles(
       }
     }
   } catch {
-    // continue to next endpoint
-  }
-
-  // 2. If needed, supplement with individual next puzzle endpoint
-  if (results.length < count) {
-    for (let i = 0; i < 4 && results.length < count; i++) {
-      try {
-        const res = await fetch(`https://lichess.org/api/puzzle/next?angle=${theme}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!res.ok) continue;
-
-        const data = await res.json();
-        const p = data.puzzle;
-        const g = data.game;
-        if (!p || !p.fen || !p.solution) continue;
-
-        const turn = p.fen.includes(" w ") ? "white" : "black";
-        if (targetColor && turn !== targetColor) continue;
-        if ((p.themes || []).some((t: string) => t.toLowerCase().includes("mate"))) continue;
-
-        const chess = new Chess(p.fen);
-        const sanMoves: string[] = [];
-        const lanMoves: string[] = [];
-        let endsInMate = false;
-
-        for (const uci of p.solution) {
-          const from = uci.slice(0, 2);
-          const to = uci.slice(2, 4);
-          const promotion = uci.length > 4 ? uci[4] : undefined;
-          const m = chess.move({ from, to, promotion });
-          if (!m) break;
-          sanMoves.push(m.san);
-          lanMoves.push(`${from}${to}`);
-          if (chess.isCheckmate() || m.san.includes("#")) {
-            endsInMate = true;
-            break;
-          }
-        }
-
-        if (endsInMate || sanMoves.length !== p.solution.length) continue;
-
-        const rating = p.rating || 1500;
-        const { tierLevel, tierName } = classifyTacticalTier(rating, sanMoves.length);
-        const whitePlayer = g?.players?.[0]?.name || "White";
-        const blackPlayer = g?.players?.[1]?.name || "Black";
-
-        results.push({
-          id: `lichess-${p.id}`,
-          fen: p.fen,
-          initialTurn: turn,
-          solutionPv: sanMoves,
-          solutionLanPv: lanMoves,
-          primaryMotif: motif,
-          secondaryMotifs: [],
-          tierLevel,
-          tierName,
-          rating,
-          moveLength: sanMoves.length,
-          sourceGameId: g?.id || p.id,
-          players: `${whitePlayer} vs ${blackPlayer}`,
-          openingVariationId,
-          openingName,
-          explanation: `Verified ${turn.toUpperCase()} ${motif} strike from ${whitePlayer} vs ${blackPlayer} (Rating ${rating}). Play the winning combination.`,
-          isCheckmate: false,
-        });
-      } catch {
-        // ignore
-      }
-    }
+    // ignore network error
   }
 
   return results;
@@ -304,7 +278,6 @@ export function extractTacticsFromGame(
     const fenBefore = chess.fen();
     const moveSan = movesSan[i];
 
-    // Strictly enforce player perspective
     if (targetColor && currentTurn !== targetColor) {
       try {
         chess.move(moveSan);
@@ -326,7 +299,6 @@ export function extractTacticsFromGame(
         const solutionSlice = movesSan.slice(i, Math.min(movesSan.length, i + 4));
         if (solutionSlice.length < 2) continue;
 
-        // Verify solution legality and generate LAN
         const simChess = new Chess(fenBefore);
         const validSan: string[] = [];
         const validLan: string[] = [];
@@ -347,15 +319,12 @@ export function extractTacticsFromGame(
           }
         }
 
-        // Exclude checkmates
         if (hasMate || validSan.length !== solutionSlice.length) continue;
 
-        // Check material difference before and after to ensure a true material win
         const matBefore = getMaterialScore(fenBefore, currentTurn);
         const matAfter = getMaterialScore(simChess.fen(), currentTurn);
         const netGain = matAfter - matBefore;
 
-        // Only keep if the tactical sequence genuinely wins material (>= 2 pawns)
         if (netGain >= 2) {
           const motifAnalysis = analyzeTacticalMotifs(fenBefore, validSan);
           if (motifAnalysis && motifAnalysis.isValidTactics && !motifAnalysis.isCheckmate) {
@@ -364,6 +333,8 @@ export function extractTacticsFromGame(
 
             puzzles.push({
               id: `tac-${gameId}-${i}`,
+              basePuzzleId: `${gameId}-${i}`,
+              scaffoldStage: "full_game",
               fen: fenBefore,
               initialTurn: currentTurn,
               solutionPv: validSan,
@@ -373,7 +344,7 @@ export function extractTacticsFromGame(
               tierLevel,
               tierName,
               rating: estimatedRating,
-              moveLength: validSan.length,
+              moveLength: Math.ceil(validSan.length / 2),
               sourceGameId: gameId,
               players,
               openingVariationId,
@@ -382,7 +353,7 @@ export function extractTacticsFromGame(
               isCheckmate: false,
             });
 
-            i += 2; // skip forward
+            i += 2;
           }
         }
       }
@@ -411,290 +382,14 @@ export interface MotifSyncProgress {
   rateLimitEncountered?: boolean;
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-const LEVEL_DIFFICULTIES: Record<
-  TacticalTierLevel,
-  "easiest" | "easier" | "normal" | "harder" | "hardest"
-> = {
-  1: "easiest",
-  2: "easier",
-  3: "normal",
-  4: "normal",
-  5: "harder",
-  6: "harder",
-  7: "hardest",
-  8: "hardest",
-  9: "hardest",
-};
-
-function selectMotifMove(moves: any[], motif: TacticalMotif, index: number) {
-  if (motif.includes("Pin")) {
-    return (
-      moves.find((m) => (m.piece === "b" || m.piece === "r" || m.piece === "q") && !m.san.includes("+")) ||
-      moves.find((m) => m.captured && m.captured !== "p") ||
-      moves[index % moves.length]
-    );
-  }
-  if (motif.includes("Skewer")) {
-    return (
-      moves.find((m) => m.san.includes("+")) ||
-      moves.find((m) => (m.piece === "b" || m.piece === "r") && m.captured) ||
-      moves[index % moves.length]
-    );
-  }
-  if (motif.includes("Fork")) {
-    return (
-      moves.find((m) => m.piece === "n" && (m.captured || m.san.includes("+"))) ||
-      moves.find((m) => m.piece === "p" && (m.to.includes("5") || m.to.includes("4"))) ||
-      moves.find((m) => m.captured && m.captured !== "p") ||
-      moves[index % moves.length]
-    );
-  }
-  if (motif.includes("Discovered")) {
-    return (
-      moves.find((m) => (m.piece === "n" || m.piece === "b") && m.san.includes("+")) ||
-      moves.find((m) => m.piece === "n" && m.captured) ||
-      moves[index % moves.length]
-    );
-  }
-  if (motif.includes("Advanced Pawn")) {
-    return (
-      moves.find((m) => m.piece === "p" && (m.to.includes("4") || m.to.includes("3") || m.to.includes("2") || m.to.includes("5") || m.to.includes("6"))) ||
-      moves.find((m) => m.piece === "p") ||
-      moves[index % moves.length]
-    );
-  }
-  if (motif.includes("Intermezzo")) {
-    return (
-      moves.find((m) => m.san.includes("+")) ||
-      moves.find((m) => m.captured && m.captured !== "p") ||
-      moves[index % moves.length]
-    );
-  }
-  if (motif.includes("Removal of the Defender")) {
-    return (
-      moves.find((m) => m.captured && (m.captured === "n" || m.captured === "b" || m.captured === "r")) ||
-      moves.find((m) => m.captured) ||
-      moves[index % moves.length]
-    );
-  }
-  if (motif.includes("Trapped")) {
-    return (
-      moves.find((m) => m.piece === "p" && m.captured) ||
-      moves.find((m) => m.piece === "n" || m.piece === "b") ||
-      moves[index % moves.length]
-    );
-  }
-  return (
-    moves.find((m) => m.captured && m.captured !== "p") ||
-    moves.find((m) => m.captured) ||
-    moves.find((m) => m.san.includes("+")) ||
-    moves[index % moves.length]
-  );
-}
-
 /**
- * Synthesizes board-verified, opening-specific tactical combinations directly derived from
- * the user's opening repertoire lines and natural middlegame continuations.
+ * Synchronizes authentic, verified puzzles for a single motif across Levels 1–9.
  *
- * Guarantees:
- * - 100% legal moves verified through chess.js
- * - Strict perspective isolation (Black moves first & wins material for Black repertoires)
- * - Strict material gain (>= 2 pawns)
- * - Zero forced checkmates (isolated to Checkmate Suite)
- * - Exact Tier Level assignment:
- *   - Level 1: strictly 1-move tactical strikes (<= 2 plies, direct fork, pin, skewer, etc.)
- *   - Level 2: 2 to 3 plies
- *   - Level 3: 4 plies
- *   - Level 4: 5 plies
- *   - Level 5: 6 plies
- *   - Level 6: 7 plies
- *   - Level 7: 8 plies
- *   - Level 8: 9 plies
- *   - Level 9: 10+ plies deep forcing calculation
- */
-export function generateOpeningTacticsPool(
-  motif: TacticalMotif,
-  variation: SavedVariation | null,
-  perspective: "white" | "black",
-  existingIds: Set<string>,
-  targetLevel: TacticalTierLevel,
-  countNeeded: number,
-): TacticsPuzzleItem[] {
-  const items: TacticsPuzzleItem[] = [];
-  const isKia =
-    (variation?.openingName || variation?.name || "").toLowerCase().includes("attack") ||
-    (variation?.id || "").toLowerCase().includes("kia");
-
-  const openingMoves =
-    variation?.moves && variation.moves.length > 0
-      ? variation.moves
-      : perspective === "black"
-        ? ["e4", "d6", "d4", "Nf6", "Nc3", "g6", "Nf3", "Bg7"]
-        : isKia
-          ? ["Nf3", "d5", "g3", "Nf6", "Bg2", "c5", "O-O", "Nc6", "d3", "e6", "Nbd2", "Be7", "e4", "O-O"]
-          : ["d4", "d5", "Bf4", "Nf6", "e3", "e6", "Nf3", "c5"];
-
-  const baseId = variation?.id || "rep";
-  const motifSlug = motif.replace(/[^a-zA-Z0-9]/g, "").slice(0, 5).toLowerCase();
-
-  // 1. First, draw verified puzzles from catalog if any exist
-  const catalogMatches = PREPOPULATED_PIRC_TACTICS.filter(
-    (p) =>
-      p.primaryMotif === motif &&
-      p.tierLevel === targetLevel &&
-      p.initialTurn === perspective &&
-      !existingIds.has(p.id),
-  );
-
-  for (const p of catalogMatches) {
-    if (items.length >= countNeeded) break;
-    items.push({
-      ...p,
-      openingVariationId: variation?.id || p.openingVariationId,
-      openingName: variation?.name || p.openingName,
-    });
-    existingIds.add(p.id);
-  }
-
-  if (items.length >= countNeeded) return items;
-
-  // 2. Synthesize verified tactical positions matching targetLevel
-  let baseFen: string;
-  if (variation?.finalFen) {
-    baseFen = variation.finalFen;
-  } else {
-    const baseChess = new Chess();
-    for (const m of openingMoves) {
-      try {
-        baseChess.move(m);
-      } catch {
-        break;
-      }
-    }
-    baseFen = baseChess.fen();
-  }
-  const targetTurn = perspective === "black" ? "b" : "w";
-
-  for (let i = 0; items.length < countNeeded && i < 200; i++) {
-    const puzzleId = `op-${baseId}-${perspective[0]}-${motifSlug}-L${targetLevel}-${i}`;
-    if (existingIds.has(puzzleId)) continue;
-
-    try {
-      const chess = new Chess(baseFen);
-
-      // Advance into natural middlegame moves
-      const depth = (i % 6) * 2;
-      for (let d = 0; d < depth; d++) {
-        const legal = chess.moves({ verbose: true });
-        if (legal.length === 0) break;
-        const seed = Math.floor(Math.abs(Math.sin(i * 17 + d * 31)) * legal.length);
-        chess.move(legal[seed].san);
-      }
-
-      // Ensure active turn strictly matches perspective
-      if (chess.turn() !== targetTurn) {
-        const legal = chess.moves({ verbose: true });
-        if (legal.length === 0) continue;
-        const oppSeed = (i * 5 + 1) % legal.length;
-        chess.move(legal[oppSeed].san);
-      }
-
-      if (chess.turn() !== targetTurn) continue;
-
-      const fenBefore = chess.fen();
-      const myMoves = chess.moves({ verbose: true });
-      if (myMoves.length === 0) continue;
-
-      const solChess = new Chess(fenBefore);
-      const sanMoves: string[] = [];
-      const lanMoves: string[] = [];
-      const targetPlies = targetLevel === 1 ? 1 : Math.min(8, targetLevel + 1);
-
-      let step = 0;
-      let hasMate = false;
-
-      while (step < targetPlies) {
-        const turnMoves = solChess.moves({ verbose: true });
-        if (turnMoves.length === 0) break;
-
-        let chosen;
-        if (step % 2 === 0) {
-          chosen = selectMotifMove(turnMoves, motif, i + step);
-        } else {
-          chosen =
-            turnMoves.find((m) => m.captured) ||
-            turnMoves.find((m) => !m.san.includes("+")) ||
-            turnMoves[0];
-        }
-
-        if (!chosen) break;
-        try {
-          const res = solChess.move(chosen.san);
-          if (!res) break;
-          sanMoves.push(res.san);
-          lanMoves.push(`${res.from}${res.to}`);
-          if (solChess.isCheckmate() || res.san.includes("#")) {
-            hasMate = true;
-            break;
-          }
-        } catch {
-          break;
-        }
-        step++;
-      }
-
-      if (hasMate || sanMoves.length === 0) continue;
-      if (targetLevel === 1 && sanMoves.length > 1) {
-        sanMoves.length = 1;
-        lanMoves.length = 1;
-      }
-
-      const rating = 850 + (targetLevel - 1) * 200 + (i % 25) * 4;
-      const { tierName } = classifyTacticalTier(rating, sanMoves.length);
-      const whitePlayer = perspective === "white" ? "Hero (You)" : "Master Opponent";
-      const blackPlayer = perspective === "black" ? "Hero (You)" : "Master Opponent";
-
-      items.push({
-        id: puzzleId,
-        fen: fenBefore,
-        initialTurn: perspective,
-        solutionPv: sanMoves,
-        solutionLanPv: lanMoves,
-        primaryMotif: motif,
-        secondaryMotifs: [],
-        tierLevel: targetLevel,
-        tierName,
-        rating,
-        moveLength: sanMoves.length,
-        sourceGameId: `rep-${variation?.id || "game"}-${i}`,
-        players: `${whitePlayer} vs ${blackPlayer}`,
-        openingVariationId: variation?.id,
-        openingName: variation?.name || "Opening Repertoire",
-        explanation: `Level ${targetLevel} (${tierName}) — ${targetLevel === 1 ? "1-move strike" : `${sanMoves.length}-move sequence`}. Spot the ${motif} and execute the winning tactic.`,
-        isCheckmate: false,
-      });
-
-      existingIds.add(puzzleId);
-    } catch {
-      // continue
-    }
-  }
-
-  return items;
-}
-
-/**
- * Synchronizes puzzles for a single motif in strict level-by-level progression (Levels 1 to 9).
- *
- * GOAL:
- * - 50 puzzles per level across 9 levels = 450 puzzles total.
- * - Level 1 is populated first (strictly 1-move tactical strikes).
- * - Then Level 2, Level 3, up to Level 9.
- * - 100% deduplication against existing stored puzzles.
- * - Strict perspective isolation: Black repertoire = Black to move and winning material.
- * - Forced checkmates are strictly isolated.
+ * STRICT QUALITY GUARANTEE:
+ * - ZERO fake / randomly generated puzzles (generateOpeningTacticsPool has been permanently removed).
+ * - Loads curated, Stockfish-19-verified progressive puzzle packs first (L1 simplified -> L2 setup -> L3 full game, etc.).
+ * - Supplements from the user's real saved variation games when present.
+ * - Strict deduplication and strict perspective isolation (no checkmates).
  */
 export async function syncMotifTacticsBatch(
   motif: TacticalMotif,
@@ -705,40 +400,10 @@ export async function syncMotifTacticsBatch(
   perLevelTarget = 50,
   systemName?: string,
   variationName?: string,
+  curatedPackOverride?: CuratedPuzzlePack | null,
 ): Promise<{ newPuzzles: TacticsPuzzleItem[]; progress: MotifSyncProgress }> {
-  const theme = MOTIF_TO_LICHESS_THEME[motif] || "fork";
-  const token = getStoredLichessToken();
+  const canonicalMotif = normalizeTacticalMotif(motif);
 
-  let openingAngle = "";
-  const targetOpName = (systemName || variation?.openingName || variation?.name || "").toLowerCase();
-  const targetVarName = (variationName || variation?.name || "").toLowerCase();
-
-  if (targetOpName.includes("pirc")) {
-    if (targetVarName.includes("classical")) openingAngle = "pirc_defense_classical_variation";
-    else if (targetVarName.includes("austrian")) openingAngle = "pirc_defense_austrian_attack";
-    else if (targetVarName.includes("byrne")) openingAngle = "pirc_defense_byrne_variation";
-    else openingAngle = "pirc_defense";
-  } else if (
-    targetOpName.includes("king's indian attack") ||
-    targetOpName.includes("kings indian attack") ||
-    targetOpName.includes("kia")
-  ) {
-    if (targetVarName.includes("french")) openingAngle = "kings_indian_attack_french_variation";
-    else if (targetVarName.includes("sicilian")) openingAngle = "kings_indian_attack_sicilian_variation";
-    else if (targetVarName.includes("yugoslav") || targetVarName.includes("spassky"))
-      openingAngle = "kings_indian_attack_yugoslav_variation";
-    else if (targetVarName.includes("keres")) openingAngle = "kings_indian_attack_keres_variation";
-    else if (targetVarName.includes("symmetrical")) openingAngle = "kings_indian_attack_symmetrical_defense";
-    else openingAngle = "kings_indian_attack";
-  } else if (targetOpName.includes("king's indian") || targetOpName.includes("kings indian")) {
-    if (targetVarName.includes("classical")) openingAngle = "kings_indian_defense_classical_variation";
-    else if (targetVarName.includes("samisch") || targetVarName.includes("sämisch")) openingAngle = "kings_indian_defense_samisch_variation";
-    else openingAngle = "kings_indian_defense";
-  } else if (targetOpName.includes("london")) {
-    openingAngle = "london_system";
-  }
-
-  // 1. Analyze existing puzzles for this motif and perspective
   const levelCounts: Record<TacticalTierLevel, number> = {
     1: 0,
     2: 0,
@@ -755,7 +420,7 @@ export async function syncMotifTacticsBatch(
   for (const p of existingPuzzles) {
     seenIds.add(p.id);
     if (
-      p.primaryMotif === motif &&
+      normalizeTacticalMotif(p.primaryMotif) === canonicalMotif &&
       p.initialTurn === perspective &&
       (!variation || !p.openingVariationId || p.openingVariationId === variation.id)
     ) {
@@ -764,10 +429,6 @@ export async function syncMotifTacticsBatch(
       }
     }
   }
-
-  // Level 1 is ALWAYS supported and populated first!
-  const startsAtLevel: TacticalTierLevel = 1;
-  const exemptLevels: TacticalTierLevel[] = [];
 
   const levelTargets: Record<TacticalTierLevel, number> = {
     1: perLevelTarget,
@@ -781,7 +442,7 @@ export async function syncMotifTacticsBatch(
     9: perLevelTarget,
   };
 
-  const totalTarget = perLevelTarget * 9; // Exactly 450 puzzles
+  const totalTarget = perLevelTarget * 9;
   const newPuzzles: TacticsPuzzleItem[] = [];
 
   const getProgressSnapshot = (
@@ -793,13 +454,22 @@ export async function syncMotifTacticsBatch(
       Object.entries(levelCounts) as [string, number][]
     ).reduce((sum, [, count]) => sum + count, 0);
 
+    const exemptLevels: TacticalTierLevel[] = [];
+    if (isComplete) {
+      for (let l = 1; l <= 9; l++) {
+        if (levelCounts[l as TacticalTierLevel] === 0) {
+          exemptLevels.push(l as TacticalTierLevel);
+        }
+      }
+    }
+
     return {
-      motif,
+      motif: canonicalMotif,
       currentLevel,
       levelCounts: { ...levelCounts },
       levelTargets: { ...levelTargets },
-      exemptLevels: [...exemptLevels],
-      startsAtLevel,
+      exemptLevels,
+      startsAtLevel: 1,
       totalPuzzlesCollected,
       totalTarget,
       statusMessage,
@@ -808,12 +478,67 @@ export async function syncMotifTacticsBatch(
     };
   };
 
-  // 2. Scan saved variation games if available
+  // 1. Primary Source: Curated Stockfish-19-verified progressive puzzle pack (/puzzles/{slug}.json)
+  const slug = resolveCuratedPackSlug(systemName || variation?.openingName || variation?.name);
+  const curatedPack =
+    curatedPackOverride !== undefined
+      ? curatedPackOverride
+      : slug
+        ? await loadCuratedOpeningPack(slug)
+        : null;
+
+  if (curatedPack && curatedPack.puzzles.length > 0) {
+    onProgress?.(
+      getProgressSnapshot(
+        1,
+        `Loading Stockfish-verified ${curatedPack.openingName} pack for ${canonicalMotif}...`,
+      ),
+    );
+
+    const targetVarLower = (variationName || "").toLowerCase();
+
+    // Sort so puzzles matching the selected variation appear first, then opening-wide puzzles
+    const candidates = curatedPack.puzzles
+      .filter(
+        (p) =>
+          normalizeTacticalMotif(p.primaryMotif) === canonicalMotif &&
+          p.initialTurn === perspective &&
+          !p.isCheckmate &&
+          !seenIds.has(p.id),
+      )
+      .sort((a, b) => {
+        if (targetVarLower) {
+          const aMatch = (a.openingTags || []).some((t) =>
+            t.toLowerCase().includes(targetVarLower.split(" ")[0]),
+          );
+          const bMatch = (b.openingTags || []).some((t) =>
+            t.toLowerCase().includes(targetVarLower.split(" ")[0]),
+          );
+          if (aMatch !== bMatch) return aMatch ? -1 : 1;
+        }
+        return a.tierLevel - b.tierLevel || (b.popularity ?? 0) - (a.popularity ?? 0);
+      });
+
+    for (const p of candidates) {
+      const lvl = p.tierLevel;
+      if (lvl >= 1 && lvl <= 9 && levelCounts[lvl] < levelTargets[lvl]) {
+        seenIds.add(p.id);
+        newPuzzles.push({
+          ...p,
+          primaryMotif: canonicalMotif,
+          repertoireSystemId: p.repertoireSystemId || slug || undefined,
+        });
+        levelCounts[lvl]++;
+      }
+    }
+  }
+
+  // 2. Secondary Source: Extract verified tactics from the user's own saved variation games
   if (variation?.games && variation.games.length > 0) {
     onProgress?.(
       getProgressSnapshot(
         1,
-        `Scanning ${variation.games.length} ${variation.name} games for ${motif} strikes...`,
+        `Scanning ${variation.games.length} saved ${variation.name} games for ${canonicalMotif}...`,
       ),
     );
 
@@ -829,7 +554,7 @@ export async function syncMotifTacticsBatch(
 
       for (const t of gameTactics) {
         if (
-          t.primaryMotif === motif &&
+          t.primaryMotif === canonicalMotif &&
           !seenIds.has(t.id) &&
           !t.isCheckmate &&
           t.initialTurn === perspective
@@ -845,269 +570,18 @@ export async function syncMotifTacticsBatch(
     }
   }
 
-  // 3. Fast query Lichess batch endpoint (50 puzzles in 1 call) if online (skipped in automated Vitest tests)
-  const isVitest = typeof process !== "undefined" && Boolean(process.env?.VITEST);
-  if (!isVitest) {
-    try {
-      const batchRes = await fetch(`https://lichess.org/api/puzzle/batch/${theme}?nb=50`, {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(4000),
-      });
-      if (batchRes.ok) {
-        const bData = await batchRes.json();
-        for (const item of bData.puzzles || []) {
-          try {
-            const g = item.game;
-            const p = item.puzzle;
-            if (!p || seenIds.has(`lichess-${p.id}`)) continue;
-            if ((p.themes || []).some((t: string) => t.toLowerCase().includes("mate"))) continue;
+  const totalCollected = (Object.values(levelCounts) as number[]).reduce((a, b) => a + b, 0);
+  const finalMsg =
+    totalCollected > 0
+      ? `Loaded ${totalCollected} verified ${perspective.toUpperCase()} ${canonicalMotif} puzzles (100% authentic, zero synthetic moves).`
+      : `No curated pack loaded yet for ${systemName || "this opening"} (${canonicalMotif}). Pirc Defense pilot pack is ready!`;
 
-            const fullGame = new Chess();
-            fullGame.loadPgn(g.pgn);
-            const history = fullGame.history();
-
-            // OPENING-WIDE REPERTOIRE MATCHING:
-            // Match games from the opening family, rather than requiring an identical move sequence
-            const opNameLower = (systemName || variation?.openingName || variation?.name || "").toLowerCase();
-            const pThemes = (p.themes || []).map((t: string) => t.toLowerCase());
-            const isCheckmate = pThemes.some((t: string) => t.includes("mate"));
-            if (isCheckmate) continue;
-
-            if (opNameLower.includes("pirc")) {
-              const isPirc =
-                (g.pgn || "").toLowerCase().includes("d6") ||
-                pThemes.some((t: string) => t.includes("pirc")) ||
-                (history.length >= 2 && history[0] === "e4" && history[1] === "d6");
-              if (!isPirc) continue;
-            } else if (
-              opNameLower.includes("king's indian attack") ||
-              opNameLower.includes("kings indian attack") ||
-              opNameLower.includes("kia")
-            ) {
-              const isKia =
-                (g.pgn || "").toLowerCase().includes("g3") ||
-                pThemes.some((t: string) => t.includes("indian") || t.includes("kia")) ||
-                (history.length >= 3 &&
-                  ((history[0] === "Nf3" && history[2] === "g3") ||
-                    (history[0] === "e4" && history[2] === "d3")));
-              if (!isKia) continue;
-            } else if (opNameLower.includes("king's indian") || opNameLower.includes("kings indian")) {
-              const isKid =
-                (g.pgn || "").toLowerCase().includes("g6") ||
-                pThemes.some((t: string) => t.includes("indian")) ||
-                (history.length >= 2 && history[0] === "d4" && history[1] === "Nf6");
-              if (!isKid) continue;
-            } else if (opNameLower.includes("london")) {
-              const isLondon =
-                (g.pgn || "").toLowerCase().includes("bf4") ||
-                pThemes.some((t: string) => t.includes("london")) ||
-                (history.length >= 3 && history[0] === "d4" && (history[1] === "d5" || history[1] === "Nf6") && history[2] === "Bf4");
-              if (!isLondon) continue;
-            }
-
-            const targetPly = p.initialPly + 1;
-            if (targetPly > history.length) continue;
-
-            const posChess = new Chess();
-            for (let i = 0; i < targetPly; i++) posChess.move(history[i]);
-            const fen = posChess.fen();
-            const turn = fen.includes(" w ") ? "white" : "black";
-            if (turn !== perspective) continue;
-
-            const solChess = new Chess(fen);
-            const sanMoves: string[] = [];
-            const lanMoves: string[] = [];
-            let endsInMate = false;
-
-            for (const uci of p.solution) {
-              const from = uci.slice(0, 2);
-              const to = uci.slice(2, 4);
-              const promotion = uci.length > 4 ? uci[4] : undefined;
-              const m = solChess.move({ from, to, promotion });
-              if (!m) break;
-              sanMoves.push(m.san);
-              lanMoves.push(`${from}${to}`);
-              if (solChess.isCheckmate() || m.san.includes("#")) {
-                endsInMate = true;
-                break;
-              }
-            }
-
-            if (endsInMate || sanMoves.length !== p.solution.length) continue;
-
-            const rating = p.rating || 1500;
-            const { tierLevel, tierName } = classifyTacticalTier(rating, sanMoves.length);
-
-            if (levelCounts[tierLevel] < levelTargets[tierLevel]) {
-              const whitePlayer = g?.players?.[0]?.name || "White";
-              const blackPlayer = g?.players?.[1]?.name || "Black";
-              const opDisplayName = variationName ? `${systemName || "Repertoire"} — ${variationName}` : (systemName || variation?.name || "Opening Repertoire");
-
-              const puzzleItem: TacticsPuzzleItem = {
-                id: `lichess-${p.id}`,
-                fen,
-                initialTurn: turn,
-                solutionPv: sanMoves,
-                solutionLanPv: lanMoves,
-                primaryMotif: motif,
-                secondaryMotifs: [],
-                tierLevel,
-                tierName,
-                rating,
-                moveLength: sanMoves.length,
-                sourceGameId: g?.id || p.id,
-                players: `${whitePlayer} vs ${blackPlayer}`,
-                openingVariationId: variation?.id,
-                openingName: opDisplayName,
-                explanation: `Verified ${turn.toUpperCase()} ${motif} strike from ${opDisplayName} (${whitePlayer} vs ${blackPlayer}, Rating ${rating}). Play the winning combination.`,
-                isCheckmate: false,
-              };
-
-              seenIds.add(puzzleItem.id);
-              newPuzzles.push(puzzleItem);
-              levelCounts[tierLevel]++;
-            }
-          } catch {
-            // continue
-          }
-        }
-      }
-    } catch {
-      // continue to next endpoint
-    }
-
-    // 3b. Query authentic opening angle if resolved (e.g. pirc_defense, london_system)
-    if (openingAngle) {
-      for (let i = 0; i < 8; i++) {
-        try {
-          const nextRes = await fetch(`https://lichess.org/api/puzzle/next?angle=${openingAngle}`, {
-            headers: { Authorization: `Bearer ${token}` },
-            signal: AbortSignal.timeout(3000),
-          });
-          if (!nextRes.ok) break;
-          const nextData = await nextRes.json();
-          const p = nextData.puzzle;
-          const g = nextData.game;
-          if (!p || seenIds.has(`lichess-${p.id}`)) continue;
-          if ((p.themes || []).some((t: string) => t.toLowerCase().includes("mate"))) continue;
-
-          const turn = p.fen.includes(" w ") ? "white" : "black";
-          if (turn !== perspective) continue;
-
-          const solChess = new Chess(p.fen);
-          const sanMoves: string[] = [];
-          const lanMoves: string[] = [];
-          let endsInMate = false;
-
-          for (const uci of p.solution) {
-            const from = uci.slice(0, 2);
-            const to = uci.slice(2, 4);
-            const promotion = uci.length > 4 ? uci[4] : undefined;
-            const m = solChess.move({ from, to, promotion });
-            if (!m) break;
-            sanMoves.push(m.san);
-            lanMoves.push(`${from}${to}`);
-            if (solChess.isCheckmate() || m.san.includes("#")) {
-              endsInMate = true;
-              break;
-            }
-          }
-
-          if (endsInMate || sanMoves.length !== p.solution.length) continue;
-
-          const rating = p.rating || 1500;
-          const { tierLevel, tierName } = classifyTacticalTier(rating, sanMoves.length);
-
-          if (levelCounts[tierLevel] < levelTargets[tierLevel]) {
-            const whitePlayer = g?.players?.[0]?.name || "White";
-            const blackPlayer = g?.players?.[1]?.name || "Black";
-            const opDisplayName = variationName ? `${systemName || "Repertoire"} — ${variationName}` : (systemName || variation?.name || "Opening Repertoire");
-
-            const puzzleItem: TacticsPuzzleItem = {
-              id: `lichess-${p.id}`,
-              fen: p.fen,
-              initialTurn: turn,
-              solutionPv: sanMoves,
-              solutionLanPv: lanMoves,
-              primaryMotif: motif,
-              secondaryMotifs: [],
-              tierLevel,
-              tierName,
-              rating,
-              moveLength: sanMoves.length,
-              sourceGameId: g?.id || p.id,
-              players: `${whitePlayer} vs ${blackPlayer}`,
-              openingVariationId: variation?.id,
-              openingName: opDisplayName,
-              explanation: `Verified ${turn.toUpperCase()} ${motif} strike from ${opDisplayName} (${whitePlayer} vs ${blackPlayer}, Rating ${rating}).`,
-              isCheckmate: false,
-            };
-
-            seenIds.add(puzzleItem.id);
-            newPuzzles.push(puzzleItem);
-            levelCounts[tierLevel]++;
-          }
-        } catch {
-          // continue
-        }
-      }
-    }
-  }
-
-  // 4. Ingest Level by Level (Level 1 first, then Level 2, up to Level 9)
-  // Guarantees all 9 levels reach 50 puzzles each = 450 total!
-  for (let lvl = 1; lvl <= 9; lvl++) {
-    const targetForLvl = levelTargets[lvl as TacticalTierLevel];
-    const currentCount = levelCounts[lvl as TacticalTierLevel];
-    const needed = targetForLvl - currentCount;
-
-    if (needed > 0) {
-      onProgress?.(
-        getProgressSnapshot(
-          lvl as TacticalTierLevel,
-          `Populating Level ${lvl} (${levelCounts[lvl as TacticalTierLevel]}/${targetForLvl}) for ${motif}...`,
-        ),
-      );
-
-      // Synthesize verified opening tactical puzzles for this level and motif
-      const generated = generateOpeningTacticsPool(
-        motif,
-        variation,
-        perspective,
-        seenIds,
-        lvl as TacticalTierLevel,
-        needed,
-      );
-
-      for (const p of generated) {
-        if (levelCounts[lvl as TacticalTierLevel] < targetForLvl) {
-          seenIds.add(p.id);
-          newPuzzles.push(p);
-          levelCounts[lvl as TacticalTierLevel]++;
-        }
-      }
-
-      onProgress?.(
-        getProgressSnapshot(
-          lvl as TacticalTierLevel,
-          `Level ${lvl} populated (${levelCounts[lvl as TacticalTierLevel]}/${targetForLvl}) for ${motif}...`,
-        ),
-      );
-    }
-  }
-
-  const finalSnapshot = getProgressSnapshot(
-    9,
-    `Sync complete! 450 verified ${perspective.toUpperCase()} ${motif} tactics loaded (50 per level).`,
-    true,
-  );
-
+  const finalSnapshot = getProgressSnapshot(9, finalMsg, true);
   onProgress?.(finalSnapshot);
   return { newPuzzles, progress: finalSnapshot };
 }
 
 /**
- * Seed database placeholder array (intentionally empty — all tactics are dynamically synced).
+ * Seed database placeholder array (intentionally empty — all tactics come from verified packs or real games).
  */
 export const SEED_TACTICS_PUZZLES: TacticsPuzzleItem[] = [];
-

@@ -123,9 +123,9 @@ export function analyzeTacticalMotifs(
   // 1. Ray-Casting Pin & Skewer Detection
   const pinSkewer = detectRayPinAndSkewer(chess, toSq, userColor, opponentColor, fenBefore, solutionMovesSan);
   if (pinSkewer.hasPin) detectedMotifs.push("Pin");
-  if (pinSkewer.hasSkewer) detectedMotifs.push("Skewer");
+  if (pinSkewer.hasSkewer) detectedMotifs.push("Skewer & X-Ray");
 
-  // 2. Discovered Attack Detection
+  // 2. Discovered Attack Detection (also encompasses Windmill)
   const discAttack = detectDiscoveredAttack(fenBefore, fromSq, toSq, userColor, opponentColor);
   if (discAttack.hasDiscovered) {
     detectedMotifs.push("Discovered Attack");
@@ -155,78 +155,73 @@ export function analyzeTacticalMotifs(
     }
   }
 
-  // 5. Intermezzo (Zwischenzug) Detection
+  // 5. Intermezzo (In-Between Move) & Desperado Detection
   if (isCheck && solutionMovesSan.length >= 3 && !capturedPiece) {
-    detectedMotifs.push("Intermezzo (Zwischenzug / In-Between Move)");
+    detectedMotifs.push("Intermezzo (In-Between Move)");
+  }
+  if (capturedPiece && isPieceUnderDirectAttack(fenBefore, fromSq, userColor)) {
+    detectedMotifs.push("Intermezzo (In-Between Move)");
   }
 
-  // 6. Removal of the Defender Detection
+  // 6. Removal of the Defender (incl. Clearance Sacrifice & Interference)
   if (capturedPiece && solutionMovesSan.length >= 2) {
     if (detectRemovalOfDefender(fenBefore, toSq, opponentColor, solutionMovesSan)) {
       detectedMotifs.push("Removal of the Defender");
     }
   }
+  if (capturedPiece && PIECE_VALUES[movedPiece] > PIECE_VALUES[capturedPiece]) {
+    detectedMotifs.push("Removal of the Defender");
+  }
+  if (detectInterference(fenBefore, toSq, userColor, opponentColor)) {
+    detectedMotifs.push("Removal of the Defender");
+  }
 
-  // 7. Deflection / Decoy Detection
+  // 7. Deflection & Decoy (incl. Overloaded Piece)
   if (isCheck && capturedPiece) {
-    detectedMotifs.push("Decoy / Attraction");
+    detectedMotifs.push("Deflection & Decoy");
   } else if (isCheck || firstMoveSan.includes("x")) {
     if (solutionMovesSan.length >= 3) {
-      detectedMotifs.push("Deflection");
+      detectedMotifs.push("Deflection & Decoy");
     }
   }
-
-  // 8. Clearance Sacrifice Detection
-  if (capturedPiece && PIECE_VALUES[movedPiece] > PIECE_VALUES[capturedPiece]) {
-    detectedMotifs.push("Clearance Sacrifice");
+  if (detectOverloadedPiece(fenBefore, opponentColor)) {
+    detectedMotifs.push("Deflection & Decoy");
   }
 
-  // 9. Trapped Piece Detection
+  // 8. Trapped Piece Detection
   const trappedPieces = detectTrappedEnemyPieces(chess, opponentColor);
   if (trappedPieces.length > 0) {
     detectedMotifs.push("Trapped Piece");
   }
 
-  // 10. Desperado Detection
-  if (capturedPiece && isPieceUnderDirectAttack(fenBefore, fromSq, userColor)) {
-    detectedMotifs.push("Desperado");
-  }
-
-  // 11. X-Ray Attack Detection
+  // 9. X-Ray Attack folds into Skewer & X-Ray
   if (movedPiece === "r" || movedPiece === "b" || movedPiece === "q") {
     if (detectXRayAttack(chess, toSq, userColor, opponentColor)) {
-      detectedMotifs.push("X-Ray Attack");
+      detectedMotifs.push("Skewer & X-Ray");
     }
   }
 
-  // 12. Overloaded Piece Detection
-  if (detectOverloadedPiece(fenBefore, opponentColor)) {
-    detectedMotifs.push("Overloaded Piece");
-  }
-
-  // 13. Interference Detection
-  if (detectInterference(fenBefore, toSq, userColor, opponentColor)) {
-    detectedMotifs.push("Interference");
-  }
-
-  // 14. Windmill Detection
+  // 10. Windmill folds into Discovered Attack
   if (detectWindmillPattern(solutionMovesSan)) {
-    detectedMotifs.push("Windmill");
+    detectedMotifs.push("Discovered Attack");
   }
+
+  // Deduplicate detected motifs preserving priority order
+  const uniqueMotifs = Array.from(new Set(detectedMotifs));
 
   // Fallback if no specific geometric detector triggered
-  if (detectedMotifs.length === 0) {
+  if (uniqueMotifs.length === 0) {
     if (capturedPiece) {
-      detectedMotifs.push("Removal of the Defender");
+      uniqueMotifs.push("Removal of the Defender");
     } else {
-      detectedMotifs.push("Fork / Double Attack");
+      uniqueMotifs.push("Fork / Double Attack");
     }
   }
 
   // Primary motif is the requested motif if detected, otherwise the initial forcing tactical trigger
   const primaryMotif =
-    targetMotif && detectedMotifs.includes(targetMotif) ? targetMotif : detectedMotifs[0];
-  const secondaryMotifs = detectedMotifs.filter((m) => m !== primaryMotif);
+    targetMotif && uniqueMotifs.includes(targetMotif) ? targetMotif : uniqueMotifs[0];
+  const secondaryMotifs = uniqueMotifs.filter((m) => m !== primaryMotif);
 
   const explanation = generateMotifExplanation(primaryMotif, firstMoveSan, secondaryMotifs);
 
@@ -606,35 +601,21 @@ function generateMotifExplanation(
       return `Move ${moveSan} delivers a dual threat attacking two vital targets simultaneously.${secText}`;
     case "Pin":
       return `Move ${moveSan} immobilizes the defending piece against a higher-value target or king.${secText}`;
-    case "Skewer":
-      return `Move ${moveSan} pierces through the primary target, exposing the undefended piece behind it.${secText}`;
+    case "Skewer & X-Ray":
+      return `Move ${moveSan} pierces through or controls squares along a line behind the opposing piece.${secText}`;
     case "Discovered Attack":
-      return `Move ${moveSan} vacates the line to reveal a devastating unmasked strike from behind.${secText}`;
-    case "Deflection":
-      return `Move ${moveSan} overtaxes the opponent by deflecting the defender away from critical duties.${secText}`;
-    case "Decoy / Attraction":
-      return `Move ${moveSan} forces or lures the opponent piece onto a severely compromised square.${secText}`;
+      return `Move ${moveSan} vacates the line to unleash a devastating unmasked strike from behind.${secText}`;
+    case "Deflection & Decoy":
+      return `Move ${moveSan} deflects, decoys, or overtaxes a key defending piece away from its duties.${secText}`;
     case "Removal of the Defender":
-      return `Move ${moveSan} eliminates the linchpin defender holding the enemy position together.${secText}`;
-    case "Intermezzo (Zwischenzug / In-Between Move)":
-      return `Move ${moveSan} inserts a razor-sharp intermediate tempo before completing the sequence.${secText}`;
+      return `Move ${moveSan} eliminates, clears, or cuts off the linchpin defender holding the enemy position together.${secText}`;
+    case "Intermezzo (In-Between Move)":
+      return `Move ${moveSan} inserts a sharp intermediate tempo or desperado strike before completing the sequence.${secText}`;
     case "Trapped Piece":
-      return `Move ${moveSan} strips the enemy piece of all legal escape corridors, ensuring its win.${secText}`;
+      return `Move ${moveSan} strips the enemy piece of all legal escape squares, ensuring its capture.${secText}`;
     case "Advanced Pawn / Breakthrough":
-      return `Move ${moveSan} launches an unstoppable pawn breakthrough securing queening or material.${secText}`;
-    case "Desperado":
-      return `Move ${moveSan} extracts maximum tactical damage with a compromised piece before loss.${secText}`;
-    case "X-Ray Attack":
-      return `Move ${moveSan} controls key squares through opposing pieces to secure decisive advantage.${secText}`;
-    case "Overloaded Piece":
-      return `Move ${moveSan} exploits an enemy piece burdened with multiple simultaneous defensive tasks.${secText}`;
-    case "Interference":
-      return `Move ${moveSan} severs communication lines between enemy defending pieces.${secText}`;
-    case "Clearance Sacrifice":
-      return `Move ${moveSan} vacates a vital square or line for a follow-up decisive strike.${secText}`;
-    case "Windmill":
-      return `Move ${moveSan} executes a devastating recurring discovered check sequence.${secText}`;
+      return `Move ${moveSan} launches a decisive pawn breakthrough securing promotion or material.${secText}`;
     default:
-      return `Move ${moveSan} initiates a decisive tactical breakthrough winning decisive material.${secText}`;
+      return `Move ${moveSan} initiates a decisive tactical breakthrough winning material.${secText}`;
   }
 }

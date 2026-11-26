@@ -121,7 +121,7 @@ export function evaluateGlobalTierProgress(
   const canUnlockNextTier = clearedCount >= totalRequiredToClear && activeTier < 9;
   const progressPct = Math.min(100, Math.round((clearedCount / totalRequiredToClear) * 100));
 
-  // Overall rating calculation: average of all 16 motif ratings
+  // Overall rating calculation: average across all canonical motif ratings
   let sumRatings = 0;
   let exploredCount = 0;
   for (const m of TACTICAL_MOTIFS) {
@@ -132,15 +132,16 @@ export function evaluateGlobalTierProgress(
     }
   }
 
-  const averageRating = Math.round(sumRatings / 16);
-  // Calibration rule: calibrated when user has completed at least 1 cycle in active motifs
-  const isCalibrated = exploredCount >= Math.min(populatedCount, 4);
+  const totalMotifsCount = TACTICAL_MOTIFS.length;
+  const averageRating = Math.round(sumRatings / totalMotifsCount);
+  // Calibration rule: calibrated when user has attempted enough active motifs
+  const isCalibrated = exploredCount >= Math.min(populatedCount, 4) && exploredCount > 0;
   const overallRatingDisplay = isCalibrated ? `${averageRating}` : "Calibrating...";
 
   return {
     activeTier,
     tierName: tierDef.name,
-    totalMotifsCount: 16,
+    totalMotifsCount,
     populatedMotifsCount: populatedCount,
     exemptMotifsCount: exemptCount,
     clearedMotifsCount: clearedCount,

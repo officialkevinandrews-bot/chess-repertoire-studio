@@ -46,25 +46,50 @@ export interface UserProgressTelemetry {
 export const TACTICAL_MOTIFS = [
   "Fork / Double Attack",
   "Pin",
-  "Skewer",
+  "Skewer & X-Ray",
   "Discovered Attack",
-  "Deflection",
-  "Decoy / Attraction",
-  "Overloaded Piece",
-  "Intermezzo (Zwischenzug / In-Between Move)",
+  "Deflection & Decoy",
   "Removal of the Defender",
-  "X-Ray Attack",
+  "Intermezzo (In-Between Move)",
   "Trapped Piece",
-  "Clearance Sacrifice",
-  "Interference",
-  "Windmill",
   "Advanced Pawn / Breakthrough",
-  "Desperado",
 ] as const;
 
 export type TacticalMotif = (typeof TACTICAL_MOTIFS)[number];
 
+const LEGACY_MOTIF_MAP: Record<string, TacticalMotif> = {
+  "Fork / Double Attack": "Fork / Double Attack",
+  "Pin": "Pin",
+  "Skewer": "Skewer & X-Ray",
+  "X-Ray Attack": "Skewer & X-Ray",
+  "Skewer & X-Ray": "Skewer & X-Ray",
+  "Discovered Attack": "Discovered Attack",
+  "Windmill": "Discovered Attack",
+  "Deflection": "Deflection & Decoy",
+  "Decoy / Attraction": "Deflection & Decoy",
+  "Overloaded Piece": "Deflection & Decoy",
+  "Deflection & Decoy": "Deflection & Decoy",
+  "Removal of the Defender": "Removal of the Defender",
+  "Clearance Sacrifice": "Removal of the Defender",
+  "Interference": "Removal of the Defender",
+  "Intermezzo (Zwischenzug / In-Between Move)": "Intermezzo (In-Between Move)",
+  "Intermezzo (In-Between Move)": "Intermezzo (In-Between Move)",
+  "Desperado": "Intermezzo (In-Between Move)",
+  "Trapped Piece": "Trapped Piece",
+  "Advanced Pawn / Breakthrough": "Advanced Pawn / Breakthrough",
+};
+
+/**
+ * Normalizes any legacy 16-motif label into the consolidated 9-motif taxonomy.
+ */
+export function normalizeTacticalMotif(raw: string | undefined | null): TacticalMotif {
+  if (!raw) return "Fork / Double Attack";
+  return LEGACY_MOTIF_MAP[raw] ?? "Fork / Double Attack";
+}
+
 export type TacticalTierLevel = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+export type TacticalDifficultyBand = 1 | 2 | 3;
+export type TacticalScaffoldStage = "isolated" | "setup" | "full_game";
 
 export type TacticalTierName =
   | "Novice Observer"
@@ -79,6 +104,8 @@ export type TacticalTierName =
 
 export interface TacticalTierDef {
   level: TacticalTierLevel;
+  band: TacticalDifficultyBand;
+  stage: TacticalScaffoldStage;
   name: TacticalTierName;
   minRating: number;
   maxRating: number;
@@ -88,19 +115,27 @@ export interface TacticalTierDef {
 }
 
 export const TACTICAL_TIERS: Record<TacticalTierLevel, TacticalTierDef> = {
-  1: { level: 1, name: "Novice Observer", minRating: 0, maxRating: 999, minMoves: 1, maxMoves: 1, description: "1-move combination (< 1000)" },
-  2: { level: 2, name: "Tactical Apprentice", minRating: 1000, maxRating: 1299, minMoves: 1, maxMoves: 2, description: "1 to 2-move combination (1000–1299)" },
-  3: { level: 3, name: "Pattern Scout", minRating: 1300, maxRating: 1499, minMoves: 2, maxMoves: 2, description: "2-move combination (1300–1499)" },
-  4: { level: 4, name: "Combinant", minRating: 1500, maxRating: 1699, minMoves: 2, maxMoves: 3, description: "2 to 3-move combination (1500–1699)" },
-  5: { level: 5, name: "Board Visionary", minRating: 1700, maxRating: 1899, minMoves: 3, maxMoves: 3, description: "3-move combination (1700–1899)" },
-  6: { level: 6, name: "Calculation Specialist", minRating: 1900, maxRating: 2099, minMoves: 3, maxMoves: 4, description: "3 to 4-move combination (1900–2099)" },
-  7: { level: 7, name: "Tactical Strategist", minRating: 2100, maxRating: 2299, minMoves: 4, maxMoves: 4, description: "4-move combination (2100–2299)" },
-  8: { level: 8, name: "Master Tactician", minRating: 2300, maxRating: 2499, minMoves: 4, maxMoves: 5, description: "4+ move combination (2300–2499)" },
-  9: { level: 9, name: "Grandmaster Virtuoso", minRating: 2500, maxRating: 9999, minMoves: 5, maxMoves: 99, description: "Deep complex variations (2500+)" },
+  1: { level: 1, band: 1, stage: "isolated", name: "Novice Observer", minRating: 0, maxRating: 1199, minMoves: 1, maxMoves: 1, description: "Band 1 · Simplified board, final 1-move strike" },
+  2: { level: 2, band: 1, stage: "setup", name: "Tactical Apprentice", minRating: 1000, maxRating: 1399, minMoves: 2, maxMoves: 2, description: "Band 1 · Moderate board, 2-move tactical setup" },
+  3: { level: 3, band: 1, stage: "full_game", name: "Pattern Scout", minRating: 1100, maxRating: 1599, minMoves: 3, maxMoves: 3, description: "Band 1 · Full game board, 3-move combination" },
+  4: { level: 4, band: 2, stage: "isolated", name: "Combinant", minRating: 1450, maxRating: 1799, minMoves: 1, maxMoves: 2, description: "Band 2 · Harder simplified motif strike" },
+  5: { level: 5, band: 2, stage: "setup", name: "Board Visionary", minRating: 1550, maxRating: 1899, minMoves: 2, maxMoves: 3, description: "Band 2 · Harder 2-move setup with added pieces" },
+  6: { level: 6, band: 2, stage: "full_game", name: "Calculation Specialist", minRating: 1600, maxRating: 2049, minMoves: 3, maxMoves: 4, description: "Band 2 · Harder full-board combination" },
+  7: { level: 7, band: 3, stage: "isolated", name: "Tactical Strategist", minRating: 1950, maxRating: 2299, minMoves: 1, maxMoves: 2, description: "Band 3 · Master simplified motif strike" },
+  8: { level: 8, band: 3, stage: "setup", name: "Master Tactician", minRating: 2050, maxRating: 2499, minMoves: 2, maxMoves: 4, description: "Band 3 · Master setup with added pieces" },
+  9: { level: 9, band: 3, stage: "full_game", name: "Grandmaster Virtuoso", minRating: 2050, maxRating: 9999, minMoves: 3, maxMoves: 99, description: "Band 3 · Master full-board deep combination" },
 };
 
 export interface TacticsPuzzleItem {
   id: string;
+  basePuzzleId?: string;
+  scaffoldStage?: TacticalScaffoldStage;
+  band?: TacticalDifficultyBand;
+  prunedPieceCount?: number;
+  popularity?: number;
+  nbPlays?: number;
+  gameUrl?: string;
+  openingTags?: string[];
   fen: string;
   initialTurn: "white" | "black";
   solutionPv: string[];
@@ -122,6 +157,18 @@ export interface TacticsPuzzleItem {
   isCheckmate: false; // STRICT: checkmates excluded!
 }
 
+export interface PuzzleAttemptRecord {
+  puzzleId: string;
+  basePuzzleId?: string;
+  motif: TacticalMotif;
+  tierLevel: TacticalTierLevel;
+  attempts: number;
+  solvedCount: number;
+  failedCount: number;
+  lastResult: "solved" | "failed";
+  lastAttemptedAt: string;
+}
+
 export interface MotifUserProgress {
   motif: TacticalMotif;
   rating: number; // baseline 1200
@@ -137,6 +184,7 @@ export interface TacticsGlobalProgress {
   overallRating: number | null; // null if calibrating
   isCalibrated: boolean;
   motifProgress: Record<TacticalMotif, MotifUserProgress>;
+  puzzleHistory: Record<string, PuzzleAttemptRecord>;
   lastSyncTimestamp: string;
 }
 
@@ -309,6 +357,7 @@ export function getDefaultTacticsProgress(): TacticsGlobalProgress {
     overallRating: null,
     isCalibrated: false,
     motifProgress,
+    puzzleHistory: {},
     lastSyncTimestamp: new Date(0).toISOString(),
   };
 }
@@ -356,30 +405,79 @@ function sanitizeTacticsProgress(raw: any): TacticsGlobalProgress {
   if (!raw || typeof raw !== "object") return base;
 
   const mergedMotifs: Record<TacticalMotif, MotifUserProgress> = {} as any;
+  for (const m of TACTICAL_MOTIFS) {
+    mergedMotifs[m] = {
+      motif: m,
+      rating: 1200,
+      attempts: 0,
+      solved: 0,
+      currentStreak: 0,
+      remedialQueue: [],
+      clearedLevels: [],
+    };
+  }
+
+  // Migrate any legacy motif keys cleanly into the consolidated 9 motifs
+  if (raw.motifProgress && typeof raw.motifProgress === "object") {
+    for (const [rawKey, existing] of Object.entries<any>(raw.motifProgress)) {
+      if (!existing || typeof existing !== "object") continue;
+      const canonical = normalizeTacticalMotif(rawKey);
+      const target = mergedMotifs[canonical];
+      if (!target) continue;
+
+      if ((existing.attempts || 0) > 0 || rawKey === canonical) {
+        target.attempts += existing.attempts || 0;
+        target.solved += existing.solved || 0;
+        target.rating =
+          rawKey === canonical && existing.rating
+            ? existing.rating
+            : Math.max(target.rating, existing.rating || 1200);
+        target.currentStreak = Math.max(target.currentStreak, existing.currentStreak || 0);
+        if (Array.isArray(existing.remedialQueue)) {
+          for (const id of existing.remedialQueue) {
+            if (!target.remedialQueue.includes(id)) target.remedialQueue.push(id);
+          }
+        }
+        if (Array.isArray(existing.clearedLevels)) {
+          for (const lvl of existing.clearedLevels) {
+            if (!target.clearedLevels.includes(lvl)) target.clearedLevels.push(lvl);
+          }
+        }
+      }
+    }
+  }
+
   let exploredCount = 0;
   let ratingSum = 0;
-
   for (const m of TACTICAL_MOTIFS) {
-    const existing = raw.motifProgress?.[m];
-    const item: MotifUserProgress = {
-      motif: m,
-      rating: existing?.rating || 1200,
-      attempts: existing?.attempts || 0,
-      solved: existing?.solved || 0,
-      currentStreak: existing?.currentStreak || 0,
-      remedialQueue: Array.isArray(existing?.remedialQueue) ? existing.remedialQueue : [],
-      clearedLevels: Array.isArray(existing?.clearedLevels) ? existing.clearedLevels : [],
-    };
-    mergedMotifs[m] = item;
-
+    const item = mergedMotifs[m];
     if (item.attempts > 0) {
       exploredCount++;
       ratingSum += item.rating;
     }
   }
 
-  // Calibration lock: Calibrated when user has attempted at least 8 distinct motifs or all populated motifs
-  const isCalibrated = exploredCount >= 6;
+  // Sanitize per-puzzle attempt ledger
+  const sanitizedHistory: Record<string, PuzzleAttemptRecord> = {};
+  if (raw.puzzleHistory && typeof raw.puzzleHistory === "object") {
+    for (const [pid, rec] of Object.entries<any>(raw.puzzleHistory)) {
+      if (!rec || typeof rec !== "object") continue;
+      sanitizedHistory[pid] = {
+        puzzleId: rec.puzzleId || pid,
+        basePuzzleId: rec.basePuzzleId,
+        motif: normalizeTacticalMotif(rec.motif),
+        tierLevel: (rec.tierLevel >= 1 && rec.tierLevel <= 9 ? rec.tierLevel : 1) as TacticalTierLevel,
+        attempts: rec.attempts || 1,
+        solvedCount: rec.solvedCount || 0,
+        failedCount: rec.failedCount || 0,
+        lastResult: rec.lastResult === "solved" ? "solved" : "failed",
+        lastAttemptedAt: rec.lastAttemptedAt || new Date().toISOString(),
+      };
+    }
+  }
+
+  // Calibration lock: Calibrated when user has attempted at least 4 distinct motifs
+  const isCalibrated = exploredCount >= 4;
   const overallRating = isCalibrated ? Math.round(ratingSum / exploredCount) : null;
 
   return {
@@ -387,6 +485,7 @@ function sanitizeTacticsProgress(raw: any): TacticsGlobalProgress {
     overallRating,
     isCalibrated,
     motifProgress: mergedMotifs,
+    puzzleHistory: sanitizedHistory,
     lastSyncTimestamp: raw.lastSyncTimestamp || new Date(0).toISOString(),
   };
 }
@@ -420,17 +519,36 @@ export async function recordTacticsAttempt(
   motif: TacticalMotif,
   puzzleId: string,
   isCorrect: boolean,
+  tierLevel?: TacticalTierLevel,
+  basePuzzleId?: string,
 ): Promise<TacticsGlobalProgress> {
   const progress = await getTacticsProgress();
-  const m = progress.motifProgress[motif];
+  const canonicalMotif = normalizeTacticalMotif(motif);
+  const m = progress.motifProgress[canonicalMotif];
   if (!m) return progress;
 
   m.attempts++;
+
+  // Update per-puzzle attempt history so solved puzzles are never served again
+  const prevRec = progress.puzzleHistory[puzzleId];
+  progress.puzzleHistory[puzzleId] = {
+    puzzleId,
+    basePuzzleId: basePuzzleId ?? prevRec?.basePuzzleId,
+    motif: canonicalMotif,
+    tierLevel: tierLevel ?? prevRec?.tierLevel ?? progress.activeGlobalTier,
+    attempts: (prevRec?.attempts || 0) + 1,
+    solvedCount: (prevRec?.solvedCount || 0) + (isCorrect ? 1 : 0),
+    failedCount: (prevRec?.failedCount || 0) + (isCorrect ? 0 : 1),
+    lastResult: isCorrect ? "solved" : "failed",
+    lastAttemptedAt: new Date().toISOString(),
+  };
 
   if (isCorrect) {
     m.solved++;
     m.rating = Math.min(2800, m.rating + 16);
     m.currentStreak++;
+    // Automatically clear from remedial queue if previously missed
+    m.remedialQueue = m.remedialQueue.filter((id) => id !== puzzleId);
 
     // If 20 in a row achieved and remedial queue is clear, clear active level
     if (m.currentStreak >= 20 && m.remedialQueue.length === 0) {
@@ -456,19 +574,50 @@ export async function clearRemedialItem(
   puzzleId: string,
 ): Promise<TacticsGlobalProgress> {
   const progress = await getTacticsProgress();
-  const m = progress.motifProgress[motif];
+  const canonicalMotif = normalizeTacticalMotif(motif);
+  const m = progress.motifProgress[canonicalMotif];
   if (!m) return progress;
 
   m.remedialQueue = m.remedialQueue.filter((id) => id !== puzzleId);
+  const prevRec = progress.puzzleHistory[puzzleId];
+  progress.puzzleHistory[puzzleId] = {
+    puzzleId,
+    basePuzzleId: prevRec?.basePuzzleId,
+    motif: canonicalMotif,
+    tierLevel: prevRec?.tierLevel ?? progress.activeGlobalTier,
+    attempts: (prevRec?.attempts || 0) + 1,
+    solvedCount: (prevRec?.solvedCount || 0) + 1,
+    failedCount: prevRec?.failedCount || 0,
+    lastResult: "solved",
+    lastAttemptedAt: new Date().toISOString(),
+  };
+
   await saveTacticsProgress(progress);
   return progress;
+}
+
+function isAuthenticTacticsPuzzle(p: TacticsPuzzleItem): boolean {
+  if (!p || !p.id) return false;
+  // Strictly eliminate legacy seed placeholders, removed fake synthesizer puzzles ("op-"), and checkmates
+  if (p.id.startsWith("seed-") || p.id.startsWith("op-") || p.isCheckmate) return false;
+  return true;
+}
+
+function normalizeStoredPuzzle(p: TacticsPuzzleItem): TacticsPuzzleItem {
+  return {
+    ...p,
+    primaryMotif: normalizeTacticalMotif(p.primaryMotif),
+    secondaryMotifs: Array.isArray(p.secondaryMotifs)
+      ? Array.from(new Set(p.secondaryMotifs.map((m) => normalizeTacticalMotif(m))))
+      : [],
+  };
 }
 
 export async function saveTacticsPuzzles(puzzles: TacticsPuzzleItem[]): Promise<void> {
   if (!puzzles || puzzles.length === 0) return;
 
-  // Filter out placeholders and forced checkmates
-  const validPuzzles = puzzles.filter((p) => !p.id.startsWith("seed-") && !p.isCheckmate);
+  // Filter out placeholders, legacy fake synthesized puzzles, and forced checkmates
+  const validPuzzles = puzzles.filter(isAuthenticTacticsPuzzle).map(normalizeStoredPuzzle);
   if (validPuzzles.length === 0) return;
 
   try {
@@ -492,7 +641,7 @@ export async function saveTacticsPuzzles(puzzles: TacticsPuzzleItem[]): Promise<
       const existing: TacticsPuzzleItem[] = existingRaw ? JSON.parse(existingRaw) : [];
       const map = new Map<string, TacticsPuzzleItem>();
       for (const p of existing) {
-        if (!p.id.startsWith("seed-") && !p.isCheckmate) map.set(p.id, p);
+        if (isAuthenticTacticsPuzzle(p)) map.set(p.id, normalizeStoredPuzzle(p));
       }
       for (const p of validPuzzles) {
         map.set(p.id, p);
@@ -624,12 +773,13 @@ export async function getTacticsPuzzles(options?: {
           }
         }
 
-        // Strictly eliminate seed placeholders and checkmates
-        results = results.filter((p) => !p.id.startsWith("seed-") && !p.isCheckmate);
+        // Strictly eliminate seed placeholders, legacy fake puzzles, and checkmates; normalize legacy motifs
+        results = results.filter(isAuthenticTacticsPuzzle).map(normalizeStoredPuzzle);
 
         if (options?.motif) {
+          const normMotif = normalizeTacticalMotif(options.motif);
           results = results.filter(
-            (p) => p.primaryMotif === options.motif || p.secondaryMotifs.includes(options.motif!),
+            (p) => p.primaryMotif === normMotif || p.secondaryMotifs.includes(normMotif),
           );
         }
         if (options?.tier) {
@@ -654,10 +804,11 @@ export async function getTacticsPuzzles(options?: {
       const raw = window.localStorage.getItem(TACTICS_LS_KEY);
       if (raw) {
         let results: TacticsPuzzleItem[] = JSON.parse(raw);
-        results = results.filter((p) => !p.id.startsWith("seed-") && !p.isCheckmate);
+        results = results.filter(isAuthenticTacticsPuzzle).map(normalizeStoredPuzzle);
         if (options?.motif) {
+          const normMotif = normalizeTacticalMotif(options.motif);
           results = results.filter(
-            (p) => p.primaryMotif === options.motif || p.secondaryMotifs.includes(options.motif!),
+            (p) => p.primaryMotif === normMotif || p.secondaryMotifs.includes(normMotif),
           );
         }
         if (options?.tier) {
